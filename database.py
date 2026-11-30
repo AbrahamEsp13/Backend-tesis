@@ -56,6 +56,12 @@ class Cuestionario(Base):
     mostrar_respuestas = Column(String, nullable=True)    # 'al_entregar' (None) | 'despues_del_cierre' | 'nunca'
     barajar_preguntas = Column(Boolean, nullable=True)    # 2.6: otro orden de preguntas en cada intento
     barajar_opciones = Column(Boolean, nullable=True)     # 2.6: otro orden de opciones en cada intento
+    # Comunidad (4.4, comunidad.py)
+    nivel_educativo = Column(String, nullable=True)       # 'primaria' | 'secundaria' | 'bachillerato' | 'universidad' | 'posgrado' | 'otro'
+    descripcion_comunidad = Column(String, nullable=True)
+    fecha_compartido = Column(DateTime, nullable=True)    # la primera vez que se compartió
+    veces_clonado = Column(Integer, nullable=True)        # clonaciones hechas por otros docentes
+    clonado_de = Column(Integer, nullable=True)           # en una copia: id del examen original
 
 class Usuario(Base):
     __tablename__ = "usuarios"
@@ -165,6 +171,17 @@ class FormatoImpresion(Base):
     fecha_creacion = Column(DateTime, default=ahora_utc)
     fecha_actualizacion = Column(DateTime, default=ahora_utc)
 
+class ValoracionComunidad(Base):
+    """Estrellas (1 a 5) que un docente da a un examen de otro en la comunidad (4.4)."""
+    __tablename__ = "valoraciones_comunidad"
+    __table_args__ = (UniqueConstraint("cuestionario_id", "docente_id"),)
+
+    id = Column(Integer, primary_key=True)
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    docente_id = Column(Integer, index=True, nullable=False)
+    estrellas = Column(Integer, nullable=False)
+    fecha = Column(DateTime, default=ahora_utc)
+
 class RestablecimientoPassword(Base):
     """Enlace para restablecer la contraseña (4.7). Solo se guarda el hash del token."""
     __tablename__ = "restablecimientos_password"
@@ -222,6 +239,11 @@ COLUMNAS_NUEVAS = {
         "mostrar_respuestas": "VARCHAR",
         "barajar_preguntas": "BOOLEAN",
         "barajar_opciones": "BOOLEAN",
+        "nivel_educativo": "VARCHAR",
+        "descripcion_comunidad": "VARCHAR",
+        "fecha_compartido": "TIMESTAMP",
+        "veces_clonado": "INTEGER",
+        "clonado_de": "INTEGER",
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
     Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON"},

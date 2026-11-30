@@ -41,6 +41,7 @@ import hojas
 import versiones
 import recuperacion
 import respuestas_cortas
+import comunidad
 
 # --- AUTENTICACIÓN (JWT) ---
 from auth import crear_token, usuario_actual, docente_actual, exigir_mismo_usuario, cuestionario_propio
@@ -125,6 +126,7 @@ app.include_router(formatos.router)
 app.include_router(hojas.router)
 app.include_router(recuperacion.router)
 app.include_router(respuestas_cortas.router)
+app.include_router(comunidad.router)
 
 # 4.6: ids estables en las opciones de los exámenes y en las respuestas de los intentos antiguos.
 # Es idempotente; si falla, la app arranca igual (los datos sin ids se siguen calificando por texto).
@@ -342,9 +344,11 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
                 practicas.borrar_practicas(db, cuestionario_ids=ids)
                 configuracion.borrar_inicios(db, cuestionario_ids=ids)
                 clases.borrar_asignaciones_de_cuestionarios(ids, db)
+                comunidad.borrar_valoraciones(db, cuestionario_ids=ids)
                 db.query(Cuestionario).filter(Cuestionario.id.in_(ids)).delete(synchronize_session=False)
             clases.borrar_clases_de_docente(usuario.id, db)
             formatos.borrar_formatos(db, usuario.id)
+            comunidad.borrar_valoraciones(db, docente_id=usuario.id)
         else:
             db.query(Intento).filter(Intento.estudiante_id == usuario.id).delete(synchronize_session=False)
             reportes.borrar_reportes(db, estudiante_id=usuario.id)
@@ -419,6 +423,7 @@ def eliminar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docen
     practicas.borrar_practicas(db, cuestionario_ids=[cuestionario.id])
     configuracion.borrar_inicios(db, cuestionario_ids=[cuestionario.id])
     clases.borrar_asignaciones_de_cuestionarios([cuestionario.id], db)
+    comunidad.borrar_valoraciones(db, cuestionario_ids=[cuestionario.id])
     db.delete(cuestionario)
     db.commit()
     return {"mensaje": "Cuestionario eliminado exitosamente"}
@@ -639,78 +644,6 @@ def listar_intentos(cuestionario_id: int, usuario: Usuario = Depends(docente_act
         # Prácticas adaptativas terminadas por estudiante: el docente solo ve el conteo
         "practicas": practicas.practicas_terminadas_por_estudiante(cuestionario.id, db),
     }
-
-
-# ==========================================================
-# NUEVOS ENDPOINTS: MERCADO COMUNITARIO DE DOCENTES
-# ==========================================================
-
-@app.get("/api/comunidad/cuestionarios")
-def obtener_cuestionarios_comunidad(usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
-    """Obtiene todos los exámenes compartidos públicamente haciendo un JOIN para traer el nombre del autor"""
-    try:
-        registro_compartidos = db.query(
-            Cuestionario.id,
-            Cuestionario.nombre_examen,
-            Cuestionario.materia,
-            Cuestionario.preguntas_json,
-            Cuestionario.nombre_documento,
-            Usuario.nombre.label("nombre_autor")
-        ).join(Usuario, Cuestionario.usuario_id == Usuario.id).filter(Cuestionario.compartido_comunidad == True).order_by(Cuestionario.id.desc()).all()
-        
-        # Mapeamos el resultado a un formato JSON limpio que entienda React
-        comunidad_data = []
-        for item in registro_compartidos:
-            comunidad_data.append({
-                "id": item.id,
-                "nombre_examen": item.nombre_examen,
-                "materia": item.materia,
-                "nombre_documento": item.nombre_documento,
-                "autor": item.nombre_autor,
-                "num_preguntas": len(item.preguntas_json) if item.preguntas_json else 0
-            })
-            
-        return {"data": comunidad_data}
-    except Exception as e:
-        print(f"ERROR en Comunidad: {e}")
-        raise HTTPException(status_code=500, detail="Error al cargar la comunidad.")
-
-@app.put("/api/cuestionarios/{cuestionario_id}/compartir")
-def compartir_en_comunidad(cuestionario_id: int, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
-    """Cambia el interruptor para hacer el examen público en el mercado comunitario"""
-    cuestionario = cuestionario_propio(cuestionario_id, usuario, db)
-    cuestionario.compartido_comunidad = True
-    db.commit()
-    return {"status": "success", "mensaje": "Examen compartido en la comunidad con éxito"}
-
-@app.post("/api/cuestionarios/{cuestionario_id}/clonar")
-def clonar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
-    """Toma un examen de la comunidad (o uno propio), crea un clon añadiendo '(Copia)' y se lo asigna al docente del token"""
-    cuestionario_original = db.query(Cuestionario).filter(Cuestionario.id == cuestionario_id).first()
-    if not cuestionario_original:
-        raise HTTPException(status_code=404, detail="Cuestionario base no encontrado")
-    # Solo se pueden clonar exámenes compartidos en la comunidad (o los propios), no los privados de otros
-    if not cuestionario_original.compartido_comunidad and cuestionario_original.usuario_id != usuario.id:
-        raise HTTPException(status_code=403, detail="Este cuestionario no está compartido en la comunidad.")
-
-    try:
-        nuevo_clon = Cuestionario(
-            nombre_examen=f"{cuestionario_original.nombre_examen} (Copia)",
-            nombre_documento=cuestionario_original.nombre_documento,
-            materia=cuestionario_original.materia,
-            complejidad=cuestionario_original.complejidad,
-            preguntas_json=valoraciones.sin_valoraciones(cuestionario_original.preguntas_json),
-            usuario_id=usuario.id,       # <--- Se asigna al docente que lo clonó (del token)
-            publicado=False,             # Nace como borrador privado
-            compartido_comunidad=False   # No se vuelve a auto-compartir
-        )
-        db.add(nuevo_clon)
-        db.commit()
-        db.refresh(nuevo_clon)
-        return {"status": "success", "mensaje": "Examen clonado exitosamente"}
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"No se pudo clonar el examen: {str(e)}")
 
 
 # ==========================================
