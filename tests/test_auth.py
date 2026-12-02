@@ -128,3 +128,7 @@ def test_eliminar_docente_borra_examenes_clases_e_intentos(cliente, db, clase_co
     assert db.query(Clase).count() == db.query(ClaseCuestionario).count() == db.query(ClaseEstudiante).count() == 0
     assert db.query(Intento).count() == 0
     assert cliente.get("/api/cuestionarios", headers=d["estudiante"]).json()["data"] == []
+
+
+def test_salud_responde_sin_sesion(cliente):
+    assert cliente.get("/api/salud").json() == {"ok": True}

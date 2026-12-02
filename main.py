@@ -673,6 +673,12 @@ def listar_intentos(cuestionario_id: int, usuario: Usuario = Depends(docente_act
 # RUTAS DE AUTENTICACIÓN (LOGIN Y REGISTRO)
 # ==========================================
 
+@app.get("/api/salud")
+def salud():
+    """Responde en cuanto el servidor está encendido (sin tocar la base). El frontend lo llama al abrir
+    el inicio de sesión para "despertar" el servidor del hosting mientras el usuario escribe."""
+    return {"ok": True}
+
 @app.post("/api/auth/register")
 def registrar_usuario(datos: RegistroUsuario, db: Session = Depends(get_db)):
     nombre = datos.nombre.strip()
