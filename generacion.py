@@ -421,3 +421,102 @@ def calificar_respuestas_cortas(items: list[dict]) -> dict[int, dict]:
 def generar_practica(contexto: str, num_preguntas: int, errores: list[dict], tipos=None) -> list[dict]:
     # Más temperatura que el examen: dos prácticas del mismo intento no deben salir iguales
     return _generar(construir_prompt_practica(contexto, num_preguntas, errores, tipos), num_preguntas, temperatura=0.6, tipos=tipos)
+
+
+# ---------- Preguntas equivalentes (2.6) ----------
+
+class VarianteIA(BaseModel):
+    numero: int
+    pregunta: str
+    opciones: list[str]
+    respuesta_correcta: str
+    justificacion_pedagogica: str
+    cita: str
+
+
+def construir_prompt_variantes(items: list[dict]) -> str:
+    """items = [{numero, tipo, pregunta, opciones, respuesta_correcta, contexto}]."""
+    bloques = []
+    for item in items:
+        tipo = item["tipo"] if item["tipo"] in TIPOS else OPCION_MULTIPLE
+        opciones = "\n".join(f"  {op}" for op in item.get("opciones") or [])
+        bloques.append(
+            f"[Pregunta {item['numero']}] ({NOMBRES_TIPO[tipo]}, \"tipo\": \"{tipo}\")\n"
+            f"Pregunta original: {item['pregunta']}\n"
+            + (f"Opciones:\n{opciones}\n" if opciones and tipo == OPCION_MULTIPLE else "")
+            + f"Respuesta correcta: {item['respuesta_correcta']}\n"
+            f"Contexto:\n{item['contexto']}"
+        )
+    reglas = "\n".join(REGLAS_POR_TIPO.values())
+    return f"""Eres un profesor experto en pedagogía. Para que cada estudiante reciba una versión distinta del examen,
+escribe UNA pregunta EQUIVALENTE por cada pregunta original de abajo.
+
+Una pregunta equivalente:
+- evalúa el MISMO concepto, con la MISMA dificultad y el MISMO tipo, basada ÚNICAMENTE en su contexto;
+- cambia la redacción, el ejemplo, el caso o los datos, para que conocer la respuesta de la original no baste para responderla;
+- en opción múltiple tiene exactamente el mismo número de opciones que la original y distractores igual de plausibles;
+- en verdadero o falso conserva, si es posible, el mismo valor de verdad que la original.
+No inventes información.
+
+Reglas por tipo:
+{reglas}
+
+Para cada una devuelve "numero" (el de [Pregunta N]), "pregunta", "opciones", "respuesta_correcta",
+"justificacion_pedagogica" (por qué es correcta, basada en el texto) y "cita" (una o dos oraciones copiadas
+TEXTUALMENTE de su contexto que respaldan la respuesta).
+
+{chr(10).join(bloques)}
+"""
+
+
+def validar_variante(item: dict, original: dict) -> dict | None:
+    """La variante en el formato que se guarda ({pregunta, opciones, correcta, ...}) o None si no sirve."""
+    tipo = original.get("tipo") if original.get("tipo") in TIPOS else OPCION_MULTIPLE
+    pregunta = str(item.get("pregunta") or "").strip()
+    if not pregunta or _comparable(pregunta) == _comparable(str(original.get("pregunta") or "")):
+        return None  # vacía o igual a la original
+    variante = {"pregunta": pregunta, "justificacion_pedagogica": str(item.get("justificacion_pedagogica") or "").strip(),
+                "cita": str(item.get("cita") or "").strip()}
+    if tipo == RESPUESTA_CORTA:
+        modelo = str(item.get("respuesta_correcta") or "").strip()
+        if not modelo:
+            return None
+        return {**variante, "opciones": [], "correcta": None, "respuesta_correcta": modelo}
+    if tipo == VERDADERO_FALSO:
+        opciones = list(OPCIONES_VERDADERO_FALSO)
+        correcta = resolver_verdadero_falso(item.get("respuesta_correcta", ""))
+    else:
+        opciones = [str(op).strip() for op in item.get("opciones") or [] if str(op).strip()]
+        if len(opciones) != len(original.get("opciones") or []) or len(set(opciones)) != len(opciones):
+            return None
+        correcta = resolver_respuesta(str(item.get("respuesta_correcta", "")), opciones)
+    if correcta is None:
+        return None
+    return {**variante, "opciones": opciones, "correcta": opciones.index(correcta), "respuesta_correcta": correcta}
+
+
+def generar_variantes(items: list[dict], originales: dict[int, dict]) -> dict[int, dict]:
+    """
+    Una variante por pregunta, en UNA llamada. `originales` = {numero: pregunta original}.
+    Devuelve {numero: variante} solo con las válidas. Lanza RespuestaInvalida si la salida no sirve.
+    """
+    respuesta = _cliente.models.generate_content(
+        model=MODELO,
+        contents=construir_prompt_variantes(items),
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=list[VarianteIA],
+            temperature=0.7,
+        ),
+    )
+    try:
+        datos = json.loads(respuesta.text)
+    except (TypeError, ValueError):
+        raise RespuestaInvalida("La IA devolvió las versiones con un formato inválido. Intenta de nuevo.")
+    resultado = {}
+    for item in datos if isinstance(datos, list) else []:
+        if isinstance(item, dict) and item.get("numero") in originales and item["numero"] not in resultado:
+            variante = validar_variante(item, originales[item["numero"]])
+            if variante:
+                resultado[item["numero"]] = variante
+    return resultado

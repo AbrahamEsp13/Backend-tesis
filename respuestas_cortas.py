@@ -104,7 +104,8 @@ def corregir_docente(intento_id: int, indice: int, datos: CorreccionDocente,
     cuestionario = intento and db.query(Cuestionario).filter(Cuestionario.id == intento.cuestionario_id).first()
     if intento is None or cuestionario is None or cuestionario.usuario_id != usuario.id:
         raise HTTPException(status_code=404, detail="Intento no encontrado.")
-    preguntas = cuestionario.preguntas_json or []
+    import versiones  # 2.6: la versión de la pregunta que le tocó (su respuesta modelo)
+    preguntas = versiones.preguntas_efectivas(cuestionario.preguntas_json or [], intento.orden)
     if not 0 <= indice < len(preguntas) or not es_respuesta_corta(preguntas[indice]):
         raise HTTPException(status_code=400, detail="Esa pregunta no es de respuesta corta.")
 

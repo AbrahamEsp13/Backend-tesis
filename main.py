@@ -44,6 +44,7 @@ import respuestas_cortas
 import comunidad
 import notificaciones
 import banco
+import variantes
 
 # --- AUTENTICACIÓN (JWT) ---
 from auth import crear_token, usuario_actual, docente_actual, exigir_mismo_usuario, cuestionario_propio
@@ -141,6 +142,7 @@ app.include_router(respuestas_cortas.router)
 app.include_router(comunidad.router)
 app.include_router(notificaciones.router)
 app.include_router(banco.router)
+app.include_router(variantes.router)
 
 # 4.6: ids estables en las opciones de los exámenes y en las respuestas de los intentos antiguos.
 # Es idempotente; si falla, la app arranca igual (los datos sin ids se siguen calificando por texto).
@@ -450,8 +452,13 @@ def eliminar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docen
 @app.put("/api/cuestionarios/{id}")
 def actualizar_cuestionario(id: int, datos: ActualizarCuestionario, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
     cuestionario = cuestionario_propio(id, usuario, db)
+    # 2.6: las versiones equivalentes se conservan aunque el editor no las envíe (se quitan con su endpoint)
+    anteriores = {p.get("id"): p["variantes"] for p in cuestionario.preguntas_json or []
+                  if isinstance(p, dict) and p.get("id") and p.get("variantes")}
+    nuevas = [p if not isinstance(p, dict) or "variantes" in p or p.get("id") not in anteriores
+              else {**p, "variantes": anteriores[p["id"]]} for p in datos.preguntas_json]
     # Conserva los ids de las opciones y recalcula id_correcta (4.6)
-    cuestionario.preguntas_json = normalizar_preguntas(datos.preguntas_json)
+    cuestionario.preguntas_json = normalizar_preguntas(nuevas)
     # Los reportes siguen a su pregunta (por id); los de preguntas borradas o regeneradas se eliminan
     reportes.sincronizar_reportes(db, cuestionario)
     db.commit()
@@ -474,6 +481,10 @@ def cuestionario_para_estudiante(cuestionario: Cuestionario) -> dict:
         "preguntas_json": ocultar_respuestas(cuestionario.preguntas_json or []),
         "configuracion": configuracion.configuracion_a_dict(cuestionario),
     }
+
+def ocultar_variantes(preguntas: list) -> list:
+    """Las versiones equivalentes que no le tocaron no son para el estudiante (2.6)."""
+    return [{k: v for k, v in p.items() if k != "variantes"} for p in preguntas or []]
 
 def preguntas_con_ids(cuestionario: Cuestionario, db: Session) -> list:
     """Las preguntas del examen; si alguna no tiene ids (datos antiguos), se los asigna y guarda."""
@@ -534,7 +545,8 @@ def entregar_intento(cuestionario_id: int, datos: EntregaIntento, usuario: Usuar
         raise HTTPException(status_code=400, detail="Esta evaluación tiene tiempo o intentos limitados: vuelve a iniciarla.")
     tiempo_servidor, fuera_de_tiempo = configuracion.evaluar_entrega(cuestionario, inicio, ahora)
 
-    preguntas = preguntas_con_ids(cuestionario, db)
+    # 2.6: con las versiones equivalentes que le tocaron en este intento (las mismas posiciones e ids)
+    preguntas = versiones.preguntas_efectivas(preguntas_con_ids(cuestionario, db), inicio.orden if inicio else None)
     # Solo se guardan respuestas a preguntas que existen, como ids de opción
     respuestas = respuestas_a_ids(preguntas, datos.respuestas)
     # La seguridad solo cuenta en preguntas respondidas
@@ -614,14 +626,16 @@ def revisar_intento(intento_id: int, usuario: Usuario = Depends(usuario_actual),
         raise HTTPException(status_code=403, detail="No puedes ver este intento.")
     es_docente = usuario.id == cuestionario.usuario_id
     visibles = es_docente or configuracion.respuestas_visibles(cuestionario, ahora_utc())
+    # 2.6: las preguntas como las vio el estudiante (con sus versiones equivalentes)
+    preguntas = versiones.preguntas_efectivas(cuestionario.preguntas_json or [], intento.orden)
     if es_docente:
-        preguntas_mostradas = cuestionario.preguntas_json or []
+        preguntas_mostradas = [{k: v for k, v in p.items() if k != "variantes"} for p in preguntas]
     elif visibles:
-        preguntas_mostradas = valoraciones.sin_valoraciones(cuestionario.preguntas_json)
+        preguntas_mostradas = valoraciones.sin_valoraciones(ocultar_variantes(preguntas))
     else:
-        preguntas_mostradas = ocultar_respuestas(cuestionario.preguntas_json or [])
+        preguntas_mostradas = ocultar_respuestas(preguntas)
     return {
-        "intento": intento_a_dict(intento, cuestionario.preguntas_json or [], con_correccion=visibles),
+        "intento": intento_a_dict(intento, preguntas, con_correccion=visibles),
         "examen": {
             "id": cuestionario.id,
             "nombre_examen": cuestionario.nombre_examen or cuestionario.nombre_documento,

@@ -1,4 +1,5 @@
-"""2.6 Versiones del examen por estudiante: preguntas y opciones en otro orden en cada intento.
+"""2.6 Versiones del examen por estudiante: preguntas y opciones en otro orden en cada intento y,
+si el docente lo activa, preguntas equivalentes (al final del módulo).
 
 - El docente lo activa en la configuración del examen (`barajar_preguntas`, `barajar_opciones`).
 - El orden se decide en el servidor al iniciar y se guarda en el InicioIntento (si recarga la página,
@@ -9,14 +10,18 @@
   original: cada pregunta que recibe el estudiante lleva su `indice_original` y el navegador entrega con él.
 - Si el docente edita el examen después de iniciar, `normalizar_orden` descarta lo que ya no aplica.
 """
+import hashlib
+import json
 import random
 
-from calificacion import OPCION_MULTIPLE, ocultar_respuestas, tipo_de
+from calificacion import OPCION_MULTIPLE, RESPUESTA_CORTA, ocultar_respuestas, tipo_de
 
 
-def generar_orden(preguntas: list, barajar_preguntas: bool, barajar_opciones: bool, rng: random.Random | None = None) -> dict | None:
-    """Un orden nuevo, o None si el examen no baraja nada."""
-    if not (barajar_preguntas or barajar_opciones):
+def generar_orden(preguntas: list, barajar_preguntas: bool, barajar_opciones: bool, rng: random.Random | None = None,
+                  equivalentes: bool = False) -> dict | None:
+    """Un orden nuevo, o None si el examen no baraja nada ni usa preguntas equivalentes."""
+    versiones = elegir_versiones(preguntas, rng) if equivalentes else {}
+    if not (barajar_preguntas or barajar_opciones or versiones):
         return None
     rng = rng or random.SystemRandom()
     indices = list(range(len(preguntas)))
@@ -31,7 +36,10 @@ def generar_orden(preguntas: list, barajar_preguntas: bool, barajar_opciones: bo
             rng.shuffle(posiciones)
             opciones[str(i)] = posiciones
     # Ids por posición original: si el docente reordena o borra preguntas, el orden se puede reacomodar
-    return {"preguntas": indices, "opciones": opciones, "ids": [p.get("id") for p in preguntas]}
+    orden = {"preguntas": indices, "opciones": opciones, "ids": [p.get("id") for p in preguntas]}
+    if versiones:
+        orden["versiones"] = versiones  # preguntas equivalentes que le tocaron (ver abajo)
+    return orden
 
 
 def _reacomodar_por_ids(orden: dict, preguntas: list) -> dict:
@@ -80,8 +88,8 @@ def preguntas_en_orden(preguntas: list, orden: dict | None) -> list:
     cada pregunta con su `indice_original` y, si se barajaron, las opciones (y sus ids) reordenadas con
     `opciones_barajadas: true` (la interfaz oculta entonces la letra "a) ..." que puso la IA).
     """
+    sin_clave = ocultar_respuestas(preguntas_efectivas(preguntas, orden))  # con sus versiones equivalentes
     orden = normalizar_orden(orden, preguntas)
-    sin_clave = ocultar_respuestas(preguntas)
     resultado = []
     for i in orden["preguntas"]:
         pregunta = {**sin_clave[i], "indice_original": i}
@@ -92,4 +100,93 @@ def preguntas_en_orden(preguntas: list, orden: dict | None) -> list:
                 pregunta["ids_opciones"] = [pregunta["ids_opciones"][j] for j in posiciones]
             pregunta["opciones_barajadas"] = True
         resultado.append(pregunta)
+    return resultado
+
+
+# ---------- Preguntas equivalentes (2.6) ----------
+#
+# Cada pregunta puede guardar en `variantes` una versión equivalente (mismo concepto y mismo fragmento,
+# otra redacción y otros datos), generada por la IA (variantes.py). Si el examen tiene activadas las
+# preguntas equivalentes, al iniciar cada intento se elige al azar, por pregunta, la original o la
+# equivalente; la elección va en el orden del intento: orden["versiones"] = {id de pregunta: id de variante}.
+#
+# Las opciones de la variante REUTILIZAN los ids de las opciones originales según su papel: la correcta
+# lleva el `id_correcta` y los distractores, los ids de los distractores originales en orden. Así el
+# intento guarda los mismos ids que con la original: la calificación por id (4.6), las estadísticas, los
+# reportes y el análisis de distractores no cambian (cuentan "la opción correcta" y "el distractor N").
+#
+# Una variante guarda la huella de la pregunta de la que salió (`base`): si el docente edita la
+# pregunta (texto, opciones o clave), la variante queda desactualizada y ya no se usa.
+PREFIJO_VARIANTE = "va_"
+
+
+def huella(pregunta: dict) -> str:
+    datos = [tipo_de(pregunta), pregunta.get("pregunta"), pregunta.get("opciones") or [], pregunta.get("respuesta_correcta")]
+    return hashlib.sha1(json.dumps(datos, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+
+
+def variante_valida(pregunta: dict, variante) -> bool:
+    if not isinstance(variante, dict) or variante.get("base") != huella(pregunta) or not variante.get("pregunta"):
+        return False
+    if tipo_de(pregunta) == RESPUESTA_CORTA:
+        return bool(variante.get("respuesta_correcta"))
+    opciones, ids = variante.get("opciones") or [], pregunta.get("ids_opciones") or []
+    correcta = variante.get("correcta")
+    return (len(opciones) == len(pregunta.get("opciones") or []) == len(ids) and isinstance(correcta, int)
+            and 0 <= correcta < len(opciones) and pregunta.get("id_correcta") in ids)
+
+
+def variantes_validas(pregunta: dict) -> list[dict]:
+    return [v for v in pregunta.get("variantes") or [] if variante_valida(pregunta, v)]
+
+
+def aplicar_variante(pregunta: dict, variante: dict) -> dict:
+    """La pregunta tal como la ve quien recibió la variante (con los ids de opción originales por papel)."""
+    efectiva = {k: v for k, v in pregunta.items() if k != "variantes"}
+    efectiva.update({
+        "pregunta": variante["pregunta"],
+        "justificacion_pedagogica": variante.get("justificacion_pedagogica") or pregunta.get("justificacion_pedagogica"),
+        "version_equivalente": True,
+        "variante_id": variante.get("id"),
+    })
+    if variante.get("fuente"):
+        efectiva["fuente"] = variante["fuente"]
+    if tipo_de(pregunta) == RESPUESTA_CORTA:
+        efectiva["respuesta_correcta"] = variante["respuesta_correcta"]
+        return efectiva
+    ids = pregunta["ids_opciones"]
+    distractores = iter(i for i in ids if i != pregunta["id_correcta"])
+    opciones = list(variante["opciones"])
+    efectiva["opciones"] = opciones
+    efectiva["ids_opciones"] = [pregunta["id_correcta"] if j == variante["correcta"] else next(distractores) for j in range(len(opciones))]
+    efectiva["respuesta_correcta"] = opciones[variante["correcta"]]
+    return efectiva
+
+
+def elegir_versiones(preguntas: list, rng: random.Random | None = None) -> dict:
+    """{id de pregunta: id de variante} para las preguntas en que tocó la versión equivalente."""
+    rng = rng or random.SystemRandom()
+    elegidas = {}
+    for pregunta in preguntas:
+        candidatas = variantes_validas(pregunta)
+        if pregunta.get("id") and candidatas:
+            opcion = rng.choice([None] + candidatas)  # la original también es una de las versiones
+            if opcion is not None:
+                elegidas[pregunta["id"]] = opcion["id"]
+    return elegidas
+
+
+def preguntas_efectivas(preguntas: list, orden: dict | None) -> list:
+    """
+    Las preguntas del intento con las versiones que le tocaron (en las posiciones originales). Una variante
+    que ya no existe o quedó desactualizada se reemplaza por la original. Sin versiones: las mismas preguntas.
+    """
+    versiones = (orden or {}).get("versiones") or {}
+    if not versiones:
+        return preguntas or []
+    resultado = []
+    for pregunta in preguntas or []:
+        id_variante = versiones.get(pregunta.get("id")) if isinstance(pregunta, dict) else None
+        variante = next((v for v in variantes_validas(pregunta) if v.get("id") == id_variante), None) if id_variante else None
+        resultado.append(aplicar_variante(pregunta, variante) if variante else pregunta)
     return resultado

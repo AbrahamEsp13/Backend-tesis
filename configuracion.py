@@ -55,6 +55,7 @@ class Configuracion(BaseModel):
     mostrar_respuestas: Literal["al_entregar", "despues_del_cierre", "nunca"] = "al_entregar"
     barajar_preguntas: bool = False
     barajar_opciones: bool = False
+    preguntas_equivalentes: bool = False  # 2.6: original o versión equivalente al azar en cada pregunta
 
 
 def a_utc_sin_zona(fecha: datetime.datetime | None) -> datetime.datetime | None:
@@ -74,6 +75,7 @@ def configuracion_a_dict(cuestionario: Cuestionario) -> dict:
         "mostrar_respuestas": cuestionario.mostrar_respuestas or "al_entregar",
         "barajar_preguntas": bool(cuestionario.barajar_preguntas),
         "barajar_opciones": bool(cuestionario.barajar_opciones),
+        "preguntas_equivalentes": bool(cuestionario.preguntas_equivalentes),
     }
 
 
@@ -170,7 +172,8 @@ def borrador_a_dict(cuestionario: Cuestionario, inicio: InicioIntento) -> dict |
     if not inicio.borrador_respuestas and not inicio.borrador_seguridad:
         return None
     respuestas, seguridad = respuestas_para_mostrar(
-        cuestionario.preguntas_json or [], inicio.borrador_respuestas or {}, inicio.borrador_seguridad or {}
+        versiones.preguntas_efectivas(cuestionario.preguntas_json or [], inicio.orden),  # textos de su versión (2.6)
+        inicio.borrador_respuestas or {}, inicio.borrador_seguridad or {}
     )
     return {"respuestas": respuestas, "seguridad": seguridad, "fecha": inicio.fecha_borrador}
 
@@ -205,7 +208,7 @@ def entregar_vencidos(db: Session, *, cuestionario_ids: list[int] | None = None,
         fin = cuestionario and fin_del_inicio(cuestionario, inicio)
         if fin is None or ahora <= fin + gracia:
             continue  # sin límite, o el navegador todavía puede entregar
-        preguntas = cuestionario.preguntas_json or []
+        preguntas = versiones.preguntas_efectivas(cuestionario.preguntas_json or [], inicio.orden)  # 2.6
         respuestas = respuestas_a_ids(preguntas, inicio.borrador_respuestas)  # textos antiguos -> ids
         import respuestas_cortas  # aquí: evita un ciclo al importar
         cortas = respuestas_cortas.corregir(preguntas, respuestas)  # 4.2
@@ -258,6 +261,7 @@ def configurar(cuestionario_id: int, datos: Configuracion, usuario: Usuario = De
     cuestionario.mostrar_respuestas = datos.mostrar_respuestas
     cuestionario.barajar_preguntas = datos.barajar_preguntas
     cuestionario.barajar_opciones = datos.barajar_opciones
+    cuestionario.preguntas_equivalentes = datos.preguntas_equivalentes
     db.commit()
     return {"configuracion": configuracion_a_dict(cuestionario)}
 
@@ -289,7 +293,8 @@ def iniciar(cuestionario_id: int, usuario: Usuario = Depends(usuario_actual), db
         if estado["motivo"] == "sin_intentos":
             raise HTTPException(status_code=403, detail="Ya usaste todos los intentos de esta evaluación.")
         # 2.6: el orden de este intento (None si el examen no baraja)
-        orden = versiones.generar_orden(cuestionario.preguntas_json or [], bool(cuestionario.barajar_preguntas), bool(cuestionario.barajar_opciones))
+        orden = versiones.generar_orden(cuestionario.preguntas_json or [], bool(cuestionario.barajar_preguntas),
+                                        bool(cuestionario.barajar_opciones), equivalentes=bool(cuestionario.preguntas_equivalentes))
         inicio = InicioIntento(cuestionario_id=cuestionario.id, estudiante_id=usuario.id, fecha_inicio=ahora, orden=orden)
         db.add(inicio)
         db.commit()

@@ -29,6 +29,7 @@ from calificacion import es_respuesta_corta
 from generacion import OPCION_MULTIPLE, tipos_validos
 import configuracion
 import respuestas_cortas
+import versiones
 
 router = APIRouter(tags=["practicas"])
 
@@ -193,7 +194,8 @@ def crear_practica(intento_id: int, usuario: Usuario = Depends(usuario_actual), 
     if not configuracion.respuestas_visibles(cuestionario, ahora_utc()):
         raise HTTPException(status_code=403, detail="Podrás practicar cuando tu docente muestre las respuestas de esta evaluación.")
 
-    preguntas = cuestionario.preguntas_json or []
+    # 2.6: las preguntas con la versión que le tocó (practica lo que de verdad vio y falló)
+    preguntas = versiones.preguntas_efectivas(cuestionario.preguntas_json or [], intento.orden)
     # Los ids guardados, traducidos a los textos actuales (4.6): se comparan con respuesta_correcta
     respuestas, _ = respuestas_para_mostrar(preguntas, intento.respuestas, cortas=intento.respuestas_cortas)
     falladas = preguntas_falladas(preguntas, respuestas, cortas_actuales(preguntas, intento.respuestas_cortas))

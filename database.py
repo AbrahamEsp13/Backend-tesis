@@ -56,6 +56,7 @@ class Cuestionario(Base):
     mostrar_respuestas = Column(String, nullable=True)    # 'al_entregar' (None) | 'despues_del_cierre' | 'nunca'
     barajar_preguntas = Column(Boolean, nullable=True)    # 2.6: otro orden de preguntas en cada intento
     barajar_opciones = Column(Boolean, nullable=True)     # 2.6: otro orden de opciones en cada intento
+    preguntas_equivalentes = Column(Boolean, nullable=True)  # 2.6: original o versión equivalente al azar
     # Comunidad (4.4, comunidad.py)
     nivel_educativo = Column(String, nullable=True)       # 'primaria' | 'secundaria' | 'bachillerato' | 'universidad' | 'posgrado' | 'otro'
     descripcion_comunidad = Column(String, nullable=True)
@@ -255,6 +256,7 @@ COLUMNAS_NUEVAS = {
         "mostrar_respuestas": "VARCHAR",
         "barajar_preguntas": "BOOLEAN",
         "barajar_opciones": "BOOLEAN",
+        "preguntas_equivalentes": "BOOLEAN",
         "nivel_educativo": "VARCHAR",
         "descripcion_comunidad": "VARCHAR",
         "fecha_compartido": "TIMESTAMP",
