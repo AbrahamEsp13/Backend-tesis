@@ -255,6 +255,8 @@ def asignar_cuestionario(clase_id: int, cuestionario_id: int, usuario: Usuario =
             db.commit()
         except IntegrityError:  # doble clic: ya quedó asignado
             db.rollback()
+        import notificaciones  # aquí: notificaciones importa este módulo
+        notificaciones.examen_disponible(db, cuestionario)  # 4.8: si ya está publicado, avisa a la clase
     return {"mensaje": "Cuestionario asignado a la clase"}
 
 

@@ -227,6 +227,8 @@ def entregar_vencidos(db: Session, *, cuestionario_ids: list[int] | None = None,
             entrega_automatica=True,
         ))
         inicio.entregado = True
+        import notificaciones  # aquí: notificaciones importa este módulo
+        notificaciones.entrega_nueva(db, cuestionario, inicio.estudiante_id)  # 4.8
         entregados += 1
     if entregados:
         db.commit()
@@ -292,6 +294,8 @@ def iniciar(cuestionario_id: int, usuario: Usuario = Depends(usuario_actual), db
         db.add(inicio)
         db.commit()
         db.refresh(inicio)
+        import notificaciones
+        notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, notificaciones.TIPOS_ESTUDIANTE)
 
 
     return {

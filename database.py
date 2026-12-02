@@ -193,6 +193,19 @@ class RestablecimientoPassword(Base):
     usado = Column(Boolean, default=False, nullable=False)
     fecha = Column(DateTime, default=ahora_utc)
 
+class Notificacion(Base):
+    """Aviso dentro de la app (4.8). Ver notificaciones.py."""
+    __tablename__ = "notificaciones"
+
+    id = Column(Integer, primary_key=True)
+    usuario_id = Column(Integer, index=True, nullable=False)       # a quién se avisa
+    tipo = Column(String, nullable=False)                          # 'nuevo_examen' | 'por_vencer' | 'entregas'
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    cantidad = Column(Integer, default=1, nullable=False)          # entregas agrupadas sin leer
+    actor_id = Column(Integer, nullable=True)                      # último estudiante que entregó
+    leida = Column(Boolean, default=False, nullable=False)
+    fecha = Column(DateTime, default=ahora_utc, nullable=False)    # la última vez que cambió
+
 class Clase(Base):
     """Grupo de un docente. Los estudiantes se unen con el código de acceso."""
     __tablename__ = "clases"

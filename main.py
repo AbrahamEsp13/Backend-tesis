@@ -42,6 +42,7 @@ import versiones
 import recuperacion
 import respuestas_cortas
 import comunidad
+import notificaciones
 
 # --- AUTENTICACIÓN (JWT) ---
 from auth import crear_token, usuario_actual, docente_actual, exigir_mismo_usuario, cuestionario_propio
@@ -127,6 +128,7 @@ app.include_router(hojas.router)
 app.include_router(recuperacion.router)
 app.include_router(respuestas_cortas.router)
 app.include_router(comunidad.router)
+app.include_router(notificaciones.router)
 
 # 4.6: ids estables en las opciones de los exámenes y en las respuestas de los intentos antiguos.
 # Es idempotente; si falla, la app arranca igual (los datos sin ids se siguen calificando por texto).
@@ -345,6 +347,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
                 configuracion.borrar_inicios(db, cuestionario_ids=ids)
                 clases.borrar_asignaciones_de_cuestionarios(ids, db)
                 comunidad.borrar_valoraciones(db, cuestionario_ids=ids)
+                notificaciones.borrar_notificaciones(db, cuestionario_ids=ids)
                 db.query(Cuestionario).filter(Cuestionario.id.in_(ids)).delete(synchronize_session=False)
             clases.borrar_clases_de_docente(usuario.id, db)
             formatos.borrar_formatos(db, usuario.id)
@@ -356,6 +359,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
             configuracion.borrar_inicios(db, estudiante_id=usuario.id)
             clases.borrar_membresias_de_estudiante(usuario.id, db)
         recuperacion.borrar_restablecimientos(db, usuario.id)
+        notificaciones.borrar_notificaciones(db, usuario_id=usuario.id)
         db.delete(usuario)
         db.commit()
     except Exception as e:
@@ -406,6 +410,7 @@ def publicar_cuestionario(cuestionario_id: int, datos: Publicacion | None = None
         clases.sincronizar_asignaciones(cuestionario, datos.clases, usuario, db)
     cuestionario.publicado = True
     db.commit()
+    notificaciones.examen_disponible(db, cuestionario)  # 4.8: aviso a los estudiantes de sus clases
     return {"mensaje": "Cuestionario publicado exitosamente", "clases": clases.ids_clases_de_cuestionario(cuestionario.id, db)}
 
 @app.put("/api/cuestionarios/{cuestionario_id}/despublicar")
@@ -424,6 +429,7 @@ def eliminar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docen
     configuracion.borrar_inicios(db, cuestionario_ids=[cuestionario.id])
     clases.borrar_asignaciones_de_cuestionarios([cuestionario.id], db)
     comunidad.borrar_valoraciones(db, cuestionario_ids=[cuestionario.id])
+    notificaciones.borrar_notificaciones(db, cuestionario_ids=[cuestionario.id])
     db.delete(cuestionario)
     db.commit()
     return {"mensaje": "Cuestionario eliminado exitosamente"}
@@ -541,6 +547,7 @@ def entregar_intento(cuestionario_id: int, datos: EntregaIntento, usuario: Usuar
     )
     if inicio is not None:
         inicio.entregado = True
+    notificaciones.entrega_nueva(db, cuestionario, usuario.id)  # 4.8: aviso al docente
     try:
         db.add(intento)
         db.commit()
@@ -549,6 +556,7 @@ def entregar_intento(cuestionario_id: int, datos: EntregaIntento, usuario: Usuar
         db.rollback()
         print(f"ERROR al guardar el intento: {e}")
         raise HTTPException(status_code=500, detail="No se pudo guardar tu evaluación. Intenta entregarla de nuevo.")
+    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, notificaciones.TIPOS_ESTUDIANTE)
 
     visibles = configuracion.respuestas_visibles(cuestionario, ahora)
     return {
@@ -624,6 +632,8 @@ def listar_intentos(cuestionario_id: int, usuario: Usuario = Depends(docente_act
     """
     cuestionario = cuestionario_propio(cuestionario_id, usuario, db)
     configuracion.entregar_vencidos(db, cuestionario_ids=[cuestionario.id])
+    # 4.8: al ver los resultados, el aviso de entregas nuevas de este examen ya cumplió
+    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, ("entregas",))
     filas = db.query(Intento, Usuario.nombre, Usuario.correo) \
         .join(Usuario, Intento.estudiante_id == Usuario.id) \
         .filter(Intento.cuestionario_id == cuestionario.id) \
