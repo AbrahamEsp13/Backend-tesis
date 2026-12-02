@@ -82,13 +82,18 @@ def normalizar_orden(orden: dict | None, preguntas: list) -> dict:
     return {"preguntas": indices, "opciones": opciones}
 
 
-def preguntas_en_orden(preguntas: list, orden: dict | None) -> list:
+def preguntas_en_orden(preguntas: list, orden: dict | None, con_clave: bool = False) -> list:
     """
     La copia del examen que ve el estudiante en este intento: sin la clave, en el orden del intento,
     cada pregunta con su `indice_original` y, si se barajaron, las opciones (y sus ids) reordenadas con
     `opciones_barajadas: true` (la interfaz oculta entonces la letra "a) ..." que puso la IA).
+    con_clave=True: para el docente (versiones impresas): conserva la clave y solo quita las variantes.
     """
-    sin_clave = ocultar_respuestas(preguntas_efectivas(preguntas, orden))  # con sus versiones equivalentes
+    efectivas = preguntas_efectivas(preguntas, orden)  # con sus versiones equivalentes
+    if con_clave:
+        sin_clave = [{k: v for k, v in p.items() if k != "variantes"} for p in efectivas]
+    else:
+        sin_clave = ocultar_respuestas(efectivas)
     orden = normalizar_orden(orden, preguntas)
     resultado = []
     for i in orden["preguntas"]:
@@ -190,3 +195,30 @@ def preguntas_efectivas(preguntas: list, orden: dict | None) -> list:
         variante = next((v for v in variantes_validas(pregunta) if v.get("id") == id_variante), None) if id_variante else None
         resultado.append(aplicar_variante(pregunta, variante) if variante else pregunta)
     return resultado
+
+
+# ---------- Versiones impresas (2.6, versiones_impresas.py) ----------
+LETRAS_IMPRESAS = "ABCD"
+
+
+def todas_las_variantes(preguntas: list) -> dict:
+    """{id de pregunta: id de variante} con la versión equivalente de cada pregunta que la tenga."""
+    return {p["id"]: variantes_validas(p)[0]["id"] for p in preguntas if p.get("id") and variantes_validas(p)}
+
+
+def generar_versiones_impresas(preguntas: list, cantidad: int, barajar_preguntas: bool, barajar_opciones: bool,
+                               equivalentes: bool, rng: random.Random | None = None) -> dict:
+    """
+    {letra: orden} de las versiones B, C, D... (A es el examen original). Con preguntas equivalentes, la B
+    lleva todas las equivalentes (la más distinta de la A) y las demás, una mezcla al azar.
+    """
+    rng = rng or random.SystemRandom()
+    ordenes = {}
+    for n, letra in enumerate(LETRAS_IMPRESAS[1:cantidad]):
+        orden = generar_orden(preguntas, barajar_preguntas, barajar_opciones, rng)
+        elegidas = (todas_las_variantes(preguntas) if n == 0 else elegir_versiones(preguntas, rng)) if equivalentes else {}
+        if elegidas:
+            orden = orden or {"preguntas": list(range(len(preguntas))), "opciones": {}, "ids": [p.get("id") for p in preguntas]}
+            orden["versiones"] = elegidas
+        ordenes[letra] = orden or {"preguntas": list(range(len(preguntas))), "opciones": {}, "ids": [p.get("id") for p in preguntas]}
+    return ordenes

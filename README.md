@@ -67,6 +67,7 @@ El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 | `lectura_hojas.py` | Lectura de la hoja de respuestas en una foto (OpenCV): marcas, perspectiva y relleno de cada círculo. |
 | `hojas.py` | Calificar con foto: estudiantes del examen, leer la foto y registrar el intento en papel. |
 | `versiones.py` | Versiones del examen: orden de preguntas y opciones por intento, y qué versión equivalente le tocó. |
+| `versiones_impresas.py` | Versiones A a D del examen impreso: se guardan para reimprimirlas y calificar cada hoja con la suya. |
 | `variantes.py` | Preguntas equivalentes: la IA escribe una versión de cada pregunta (generar, regenerar, quitar). |
 | `recuperacion.py`, `correo.py` | Recuperar la contraseña por correo (enlace de un solo uso, 30 min) y envío por SMTP. |
 | `respuestas_cortas.py` | Respuestas cortas (4.2): calificación con IA al entregar y corrección del docente. |
