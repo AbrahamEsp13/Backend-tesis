@@ -15,12 +15,17 @@ leerlas, así un examen renombrado se ve con su nombre actual. Las de un examen 
 puede ver (oculto, quitado de su clase, salió de la clase) no se muestran, y la de "por vencer" deja de
 mostrarse cuando entrega o cuando el examen cierra.
 
+Por correo: avisos_correo.py manda las que siguen sin leer al rato (se desactiva en Configuración).
+
 Se marcan leídas solas cuando ya cumplieron su función: las de entregas al abrir los resultados del
 examen, y las del estudiante al iniciar o entregar ese examen.
 """
 import datetime
+import hmac
+import os
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 import clases
@@ -31,6 +36,10 @@ from database import (
 )
 
 router = APIRouter(prefix="/api/notificaciones", tags=["notificaciones"])
+
+
+class Preferencias(BaseModel):
+    correo: bool
 
 VENTANA_POR_VENCER = datetime.timedelta(hours=24)
 MAXIMO_LISTA = 30
@@ -233,3 +242,26 @@ def marcar_una(notificacion_id: int, usuario: Usuario = Depends(usuario_actual),
     notificacion.leida = True
     db.commit()
     return {"id": notificacion.id, "leida": True}
+
+
+@router.put("/preferencias")
+def guardar_preferencias(datos: Preferencias, usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
+    """Recibir o no los avisos por correo."""
+    usuario.correo_notificaciones = datos.correo
+    db.commit()
+    return {"correo": datos.correo}
+
+
+@router.post("/procesar")
+def procesar_desde_cron(x_cron_token: str | None = Header(default=None), db: Session = Depends(get_db)):
+    """
+    Corre un ciclo de avisos por correo (avisos_correo.procesar). Para un cron externo cuando el servidor
+    se duerme por inactividad. Requiere CRON_TOKEN en el .env (16 caracteres o más); sin él, no existe.
+    """
+    esperado = os.getenv("CRON_TOKEN") or ""
+    if len(esperado) < 16:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not x_cron_token or not hmac.compare_digest(x_cron_token, esperado):
+        raise HTTPException(status_code=403, detail="Token incorrecto.")
+    import avisos_correo
+    return avisos_correo.procesar(db)

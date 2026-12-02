@@ -44,9 +44,12 @@ Cubren autenticación, CORS, cuenta, clases, intentos y calificación, generaci�
 | `JWT_SECRET` | Sí | Clave para firmar los tokens, mínimo 32 caracteres. Generar con `python -c "import secrets; print(secrets.token_urlsafe(48))"`. |
 | `GEMINI_API_KEY` | Sí | API key de Google Gemini. |
 | `CORS_ORIGINS` | En producción | Orígenes del frontend permitidos, separados por comas (p. ej. `https://mi-app.vercel.app`). Sin ella solo se permite `http://localhost:5173`. |
-| `FRONTEND_URL` | En producción | Dirección de la app para el enlace de recuperación de contraseña (p. ej. `https://mi-app.vercel.app`). Sin ella se usa el primer origen de `CORS_ORIGINS`. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USUARIO`, `SMTP_PASSWORD` | Para enviar correos | Servidor de correo para "¿Olvidaste tu contraseña?" (Gmail u Outlook con contraseña de aplicación, o el SMTP de Resend, SendGrid, Brevo...). Puerto 587 (STARTTLS) o 465 (SSL). Sin `SMTP_HOST`, el enlace se escribe en la consola del servidor. |
+| `FRONTEND_URL` | En producción | Dirección de la app para los enlaces de los correos (recuperar la contraseña, avisos) (p. ej. `https://mi-app.vercel.app`). Sin ella se usa el primer origen de `CORS_ORIGINS`. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USUARIO`, `SMTP_PASSWORD` | Para enviar correos | Servidor de correo para "¿Olvidaste tu contraseña?" y los avisos (Gmail u Outlook con contraseña de aplicación, o el SMTP de Resend, SendGrid, Brevo...). Puerto 587 (STARTTLS) o 465 (SSL). Sin `SMTP_HOST`, los correos se escriben en la consola del servidor. |
 | `CORREO_REMITENTE` | No | Remitente de los correos, p. ej. `QuizAI <cuenta@gmail.com>`. Por defecto, `SMTP_USUARIO`. |
+| `AVISOS_CORREO_MINUTOS` | No | Cada cuántos minutos se mandan los avisos por correo (por omisión 5; `0` desactiva la tarea). |
+| `ZONA_HORARIA` | No | Zona para las fechas de los correos (por omisión `America/Mexico_City`). |
+| `CRON_TOKEN` | No | Si el hosting duerme el servidor, un cron externo puede llamar `POST /api/notificaciones/procesar` con el encabezado `X-Cron-Token: <CRON_TOKEN>` (16 caracteres o más). Sin la variable, ese endpoint no existe. |
 
 El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 
@@ -68,6 +71,9 @@ El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 | `respuestas_cortas.py` | Respuestas cortas (4.2): calificación con IA al entregar y corrección del docente. |
 | `practicas.py` | Práctica adaptativa: preguntas nuevas, sin calificación, con los fragmentos de lo que el estudiante falló (límite diario propio). |
 | `resumen_docente.py` | Resumen para el inicio del docente: entregas recientes, pendientes y promedio por clase. |
+| `notificaciones.py` | Notificaciones en la app: nueva evaluación, por cerrar y entregas nuevas. |
+| `avisos_correo.py` | Avisos por correo: tarea periódica que manda las notificaciones sin leer (un correo por usuario). |
+| `banco.py` | Banco de preguntas: las preguntas de todos los exámenes del docente y crear uno nuevo con ellas. |
 | `valoraciones.py` | Calidad del generador: el docente valora cada pregunta generada; estadísticas por complejidad. |
 | `auth.py` | Tokens JWT y dependencias `usuario_actual` / `docente_actual`. |
 | `database.py` | Modelos de SQLAlchemy y migración de columnas al arrancar. |

@@ -13,6 +13,8 @@ _DIRECTORIO_TEMPORAL = tempfile.mkdtemp(prefix="quizai-pruebas-")
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_DIRECTORIO_TEMPORAL, 'pruebas.db').as_posix()}"
 os.environ["JWT_SECRET"] = "clave-de-pruebas-con-al-menos-32-caracteres"
 os.environ["GEMINI_API_KEY"] = "clave-falsa-de-pruebas"
+os.environ["AVISOS_CORREO_MINUTOS"] = "0"  # sin la tarea periódica de correos (se prueba llamándola)
+os.environ["SMTP_HOST"] = ""  # nunca se envían correos de verdad (vacía: load_dotenv no la reemplaza)
 os.environ["CORS_ORIGINS"] = "http://localhost:5173,https://quizai-pruebas.vercel.app"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

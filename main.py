@@ -98,7 +98,17 @@ class PerfilUpdate(BaseModel):
     especialidad: str | None = None
     foto_perfil: str | None = None
 
-app = FastAPI(title="API Backend Tesis E-Learning", version="1.0")
+import avisos_correo
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def ciclo_de_vida(_app):
+    # 4.8: tarea periódica de los avisos por correo (AVISOS_CORREO_MINUTOS=0 la desactiva)
+    avisos_correo.iniciar_tarea_periodica()
+    yield
+    avisos_correo.detener_tarea_periodica()
+
+app = FastAPI(title="API Backend Tesis E-Learning", version="1.0", lifespan=ciclo_de_vida)
 
 # Orígenes del frontend que pueden llamar a la API, separados por comas en CORS_ORIGINS
 # (p. ej. "https://quizai.vercel.app,http://localhost:5173"). Sin la variable, solo desarrollo local.
@@ -176,6 +186,7 @@ def usuario_a_dict(usuario: Usuario) -> dict:
         "institucion": usuario.institucion,
         "especialidad": usuario.especialidad,
         "complejidad_preferida": usuario.complejidad_preferida or COMPLEJIDAD_PREDETERMINADA,
+        "correo_notificaciones": usuario.correo_notificaciones is not False,  # 4.8 (None = sí)
     }
 
 MAX_TAMANO_PDF = 25 * 1024 * 1024  # 25 MB (el mismo límite que muestra el frontend)

@@ -82,6 +82,7 @@ class Usuario(Base):
     complejidad_preferida = Column(String, nullable=True)  # preferencia del generador IA (docentes)
     regeneraciones_usadas = Column(Integer, nullable=True)  # preguntas regeneradas hoy (4.3); se reinicia con los créditos
     version_sesion = Column(Integer, nullable=True)  # 4.7: va en el token; al restablecer la contraseña sube y cierra las sesiones
+    correo_notificaciones = Column(Boolean, nullable=True)  # 4.8: avisos por correo (None = sí)
 
 class Intento(Base):
     """Una entrega de un estudiante. Cada reintento es un registro nuevo."""
@@ -205,6 +206,7 @@ class Notificacion(Base):
     actor_id = Column(Integer, nullable=True)                      # último estudiante que entregó
     leida = Column(Boolean, default=False, nullable=False)
     fecha = Column(DateTime, default=ahora_utc, nullable=False)    # la última vez que cambió
+    correo_enviado = Column(DateTime, nullable=True)               # cuándo se mandó por correo (avisos_correo.py)
 
 class Clase(Base):
     """Grupo de un docente. Los estudiantes se unen con el código de acceso."""
@@ -243,7 +245,7 @@ Base.metadata.create_all(bind=engine)
 # create_all no agrega columnas nuevas a tablas que ya existen: se agregan aquí.
 # (Solo columnas opcionales; cada una se agrega una vez y después se omite.)
 COLUMNAS_NUEVAS = {
-    Usuario.__tablename__: {"complejidad_preferida": "VARCHAR", "regeneraciones_usadas": "INTEGER", "version_sesion": "INTEGER"},
+    Usuario.__tablename__: {"complejidad_preferida": "VARCHAR", "regeneraciones_usadas": "INTEGER", "version_sesion": "INTEGER", "correo_notificaciones": "BOOLEAN"},
     Cuestionario.__tablename__: {
         "complejidad": "VARCHAR",
         "fecha_limite": "TIMESTAMP",
@@ -259,6 +261,7 @@ COLUMNAS_NUEVAS = {
         "clonado_de": "INTEGER",
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
+    Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP"},
     Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON"},
     InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON"},
 }
