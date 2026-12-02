@@ -157,6 +157,7 @@ class Practica(Base):
     aciertos = Column(Integer, nullable=True)
     fecha = Column(DateTime, default=ahora_utc)
     fecha_terminada = Column(DateTime, nullable=True)
+    respuestas_cortas = Column(JSON, nullable=True)     # 4.2: { "<índice>": {texto, puntaje, comentario, estado} }
 
 class FormatoImpresion(Base):
     """Encabezado de hoja que el docente diseña para imprimir sus exámenes (4.5). Ver formatos.py."""
@@ -262,6 +263,7 @@ COLUMNAS_NUEVAS = {
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
     Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP"},
+    Practica.__tablename__: {"respuestas_cortas": "JSON"},
     Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON"},
     InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON"},
 }

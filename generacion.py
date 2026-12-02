@@ -260,31 +260,34 @@ def agregar_fuentes(preguntas: list[dict], fragmentos: list[dict]) -> list[dict]
     return resultado
 
 
-def construir_prompt_practica(contexto: str, num_preguntas: int, errores: list[dict]) -> str:
+def construir_prompt_practica(contexto: str, num_preguntas: int, errores: list[dict], tipos=None) -> str:
     """
-    Prompt de la práctica adaptativa. `errores` = [{pregunta, respuesta_correcta, elegida}]:
+    Prompt de la práctica adaptativa. `errores` = [{pregunta, respuesta_correcta, elegida, tipo}]:
     lo que el estudiante falló, para que las preguntas nuevas apunten a esos conceptos.
+    `tipos`: los de la práctica (4.2: también verdadero/falso y respuesta corta).
     """
+    tipos = tipos_validos(tipos)
     lista_errores = "\n".join(
         f"- Pregunta: {e['pregunta']}\n  Respuesta correcta: {e['respuesta_correcta']}\n"
-        f"  El estudiante eligió: {e.get('elegida') or '(no respondió)'}"
+        f"  El estudiante {'escribió' if e.get('tipo') == RESPUESTA_CORTA else 'eligió'}: {e.get('elegida') or '(no respondió)'}"
         for e in errores
     )
+    reglas = "\n".join(REGLAS_POR_TIPO[t] for t in tipos)
     return f"""Eres un profesor experto en pedagogía. Un estudiante acaba de fallar estas preguntas de una evaluación:
 
 {lista_errores}
 
-Genera exactamente {num_preguntas} preguntas NUEVAS de opción múltiple para que practique esos mismos conceptos,
-basadas ÚNICAMENTE en el contexto proporcionado. No inventes información.
+Genera preguntas NUEVAS para que practique esos mismos conceptos, basadas ÚNICAMENTE en el contexto
+proporcionado. No inventes información.
+{_indicacion_tipos(tipos, num_preguntas)}
 - No repitas las preguntas anteriores: pregunta lo mismo desde otro ángulo (definición, ejemplo, aplicación, contraste).
 - Incluye como distractores los errores que cometió el estudiante cuando tenga sentido, para que aprenda a distinguirlos.
 - Reparte las preguntas entre los fragmentos del contexto.
 - Redacción clara; dificultad intermedia.
 
 Reglas para cada pregunta:
-- "opciones": exactamente 4 opciones con el formato "a) ...", "b) ...", "c) ...", "d) ...".
-- "respuesta_correcta": copia EXACTA, carácter por carácter, de una de las 4 opciones (incluida la letra).
-- "justificacion_pedagogica": explica por qué es correcta y en qué se equivoca quien elige los distractores, basada en el texto.
+{reglas}
+- "justificacion_pedagogica": explica por qué es correcta y en qué se equivoca quien elige los distractores (o qué debe mencionar una respuesta corta), basada en el texto.
 - "fragmento": el número N del [Fragmento N] del que sale la pregunta.
 - "cita": una o dos oraciones copiadas TEXTUALMENTE de ese fragmento (sin cambiar ni una palabra) que respaldan la respuesta correcta.
 
@@ -415,6 +418,6 @@ def calificar_respuestas_cortas(items: list[dict]) -> dict[int, dict]:
     return resultado
 
 
-def generar_practica(contexto: str, num_preguntas: int, errores: list[dict]) -> list[dict]:
+def generar_practica(contexto: str, num_preguntas: int, errores: list[dict], tipos=None) -> list[dict]:
     # Más temperatura que el examen: dos prácticas del mismo intento no deben salir iguales
-    return _generar(construir_prompt_practica(contexto, num_preguntas, errores), num_preguntas, temperatura=0.6)
+    return _generar(construir_prompt_practica(contexto, num_preguntas, errores, tipos), num_preguntas, temperatura=0.6, tipos=tipos)

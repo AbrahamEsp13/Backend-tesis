@@ -124,7 +124,7 @@ def test_guardar_devuelve_ids_estables(cliente, clase_con_examen):
 def test_la_practica_usa_las_respuestas_traducidas(cliente, clase_con_examen, monkeypatch):
     import practicas
     llamadas = []
-    monkeypatch.setattr(practicas, "generar_practica", lambda contexto, n, errores: llamadas.append(errores) or [
+    monkeypatch.setattr(practicas, "generar_practica", lambda contexto, n, errores, tipos=None: llamadas.append(errores) or [
         {"pregunta": "n", "opciones": ["a) x", "b) y"], "respuesta_correcta": "a) x", "justificacion_pedagogica": "j",
          "puntuacion": 1, "fragmento": 1, "cita": ""}])
     intento = entregar(cliente, clase_con_examen, {"0": "a", "1": "a"})["intento"]
@@ -132,7 +132,7 @@ def test_la_practica_usa_las_respuestas_traducidas(cliente, clase_con_examen, mo
     preguntas[1]["opciones"] = ["a editada", "b"]
     guardar_preguntas(cliente, clase_con_examen, preguntas)
     assert cliente.post(f"/api/intentos/{intento['id']}/practica", headers=clase_con_examen["estudiante"]).status_code == 200
-    assert llamadas[0] == [{"pregunta": "p2", "respuesta_correcta": "b", "elegida": "a editada"}]
+    assert llamadas[0] == [{"pregunta": "p2", "respuesta_correcta": "b", "elegida": "a editada", "tipo": "opcion_multiple"}]
 
 
 # ---------- Migración ----------

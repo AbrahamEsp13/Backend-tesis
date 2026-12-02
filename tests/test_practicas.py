@@ -56,8 +56,8 @@ def generador(monkeypatch):
     """Reemplaza a Gemini: registra el contexto y los errores con que se llamó."""
     llamadas = []
 
-    def generar(contexto, num_preguntas, errores):
-        llamadas.append({"contexto": contexto, "num_preguntas": num_preguntas, "errores": errores})
+    def generar(contexto, num_preguntas, errores, tipos=None):
+        llamadas.append({"contexto": contexto, "num_preguntas": num_preguntas, "errores": errores, "tipos": tipos})
         return [{"pregunta": f"nueva {i}", "opciones": ["a) x", "b) y"], "respuesta_correcta": "a) x",
                  "justificacion_pedagogica": "j", "puntuacion": 1, "fragmento": 1, "cita": ""}
                 for i in range(num_preguntas)]
@@ -84,7 +84,8 @@ def test_crear_practica_con_lo_fallado(cliente, clase_con_examen, generador):
     # La práctica trae la clave (se corrige al instante en el navegador)
     assert practica["preguntas_json"][0]["respuesta_correcta"] == "a) x"
     # Solo el error entra al prompt
-    assert generador[0]["errores"] == [{"pregunta": "p2", "respuesta_correcta": "b", "elegida": "a"}]
+    assert generador[0]["errores"] == [{"pregunta": "p2", "respuesta_correcta": "b", "elegida": "a", "tipo": "opcion_multiple"}]
+    assert generador[0]["tipos"] == ["opcion_multiple"]
     assert "p2" in generador[0]["contexto"] and "p1" not in generador[0]["contexto"]
 
 

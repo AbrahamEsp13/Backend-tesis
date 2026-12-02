@@ -73,6 +73,23 @@ def corregir(preguntas: list, respuestas: dict) -> dict:
     return resultado
 
 
+def corregir_una(pregunta: dict, texto: str) -> dict | None:
+    """
+    Califica UNA respuesta corta (práctica adaptativa): {"texto", "puntaje", "comentario", "estado": "ia"}.
+    None si la IA no respondió (en la práctica se puede volver a intentar).
+    """
+    import generacion
+    texto = (texto or "").strip()[:MAX_TEXTO]
+    item = {"numero": 1, "pregunta": pregunta.get("pregunta"), "referencia": pregunta.get("respuesta_correcta"),
+            "criterio": pregunta.get("justificacion_pedagogica"), "respuesta": texto}
+    try:
+        calificacion = generacion.calificar_respuestas_cortas([item]).get(1)
+    except Exception as e:
+        print(f"ERROR al calificar la respuesta corta de la práctica: {e}")
+        return None
+    return {"texto": texto, **calificacion, "estado": "ia"} if calificacion else None
+
+
 def sin_correccion(cortas: dict | None) -> dict:
     """Para el estudiante cuando el docente no muestra las respuestas: solo lo que escribió."""
     return {clave: {"texto": valor.get("texto", ""), "estado": "oculta"} for clave, valor in (cortas or {}).items()}
