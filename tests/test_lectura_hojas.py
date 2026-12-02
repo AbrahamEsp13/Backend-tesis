@@ -10,8 +10,9 @@ import lectura_hojas as lh
 PX_MM = 4.0  # resolución de la "impresión" sintética
 
 
-def dibujar_hoja(opciones_por_pregunta, marcadas, *, logo=True, lapiz=False, multiple=(), tenue=()):
-    """Una hoja carta con encabezado (y un logo cuadrado como distractor) y el recuadro de respuestas."""
+def dibujar_hoja(opciones_por_pregunta, marcadas, *, logo=True, lapiz=False, multiple=(), tenue=(), version=None):
+    """Una hoja carta con encabezado (y un logo cuadrado como distractor) y el recuadro de respuestas.
+    version: letra de la versión impresa (2.6): dibuja la fila "Versión" con su círculo relleno."""
     geo = lh.disposicion(opciones_por_pregunta)
     hoja = np.full((int(279 * PX_MM), int(216 * PX_MM)), 255, np.uint8)
     ox, oy = 18.0, 70.0  # posición del recuadro en la hoja (mm)
@@ -28,6 +29,11 @@ def dibujar_hoja(opciones_por_pregunta, marcadas, *, logo=True, lapiz=False, mul
 
     radio = int(lh.DIAMETRO / 2 * PX_MM)
     color_relleno = 90 if lapiz else 0
+    if version is not None:
+        for j, (x, y) in enumerate(lh.centros_version()):
+            cv2.circle(hoja, mm(x, y), radio, 0, 1)
+            if lh.LETRAS_VERSION[j] == version:
+                cv2.circle(hoja, mm(x, y), radio, 0, -1)
     for i, circulos in enumerate(geo["centros"]):
         cx, cy = mm(circulos[0][0] - 9, circulos[0][1] + 1.5)
         cv2.putText(hoja, str(i + 1), (cx, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 0, 1)

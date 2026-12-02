@@ -2,7 +2,8 @@
 
 - La valoración se guarda en la propia pregunta: `valoracion: {util, motivo, fecha}`.
   Se puede valorar aunque el examen esté publicado (no cambia lo que ve el estudiante).
-- Las preguntas agregadas a mano (`origen: "manual"`) no cuentan en las estadísticas.
+- Las preguntas agregadas a mano (`origen: "manual"`) y las copiadas del banco (`"banco"`, 4.9) no
+  cuentan en las estadísticas.
 - `estadisticas(cuestionarios)` agrega por nivel de complejidad; la usan el endpoint
   (exámenes del docente) y el script exportar_valoraciones.py (todos, para la tesis).
 """
@@ -30,7 +31,8 @@ class Valoracion(BaseModel):
 
 
 def es_generada(pregunta: dict) -> bool:
-    return pregunta.get("origen") != "manual"
+    # "banco" (4.9) es una copia de otra pregunta: ya cuenta en el examen de donde salió
+    return pregunta.get("origen") not in ("manual", "banco")
 
 
 def sin_valoraciones(preguntas: list) -> list:

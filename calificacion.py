@@ -21,7 +21,10 @@ OPCIONES_VERDADERO_FALSO = ["Verdadero", "Falso"]
 
 # Campos que el estudiante no debe ver mientras resuelve el examen
 # (la valoración del docente no es secreta, pero no le sirve al estudiante)
-CAMPOS_PRIVADOS = ("respuesta_correcta", "id_correcta", "justificacion_pedagogica", "fuente", "valoracion")
+# `variantes` (2.6): las versiones equivalentes traen su propia clave; `variante_id` y `version_equivalente`
+# dirían cuál le tocó (no hace falta que lo sepa mientras responde)
+CAMPOS_PRIVADOS = ("respuesta_correcta", "id_correcta", "justificacion_pedagogica", "fuente", "valoracion",
+                   "variantes", "variante_id", "version_equivalente")
 
 
 def tipo_de(pregunta: dict) -> str:

@@ -37,6 +37,12 @@ X_PRIMER_CIRCULO = 12.0  # dentro de cada columna (antes va el número de la pre
 PASO_CIRCULO = 7.0
 DIAMETRO = 5.0
 
+# 2.6 versiones impresas: fila "Versión" en el margen de arriba, con el círculo de la letra ya relleno
+VERSION_Y = 7.0
+VERSION_X = 82.5        # centro del círculo de la A; los demás, cada VERSION_PASO
+VERSION_PASO = 8.0
+LETRAS_VERSION = "ABCD"
+
 ESCALA = 6.0            # px por mm de la imagen enderezada
 
 # ---------- Decisión ----------
@@ -231,11 +237,22 @@ def _vista_de_control(gris: np.ndarray, centros: list, lectura: list[dict]) -> s
     return "data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode()
 
 
-def leer_hoja(imagen_bytes: bytes, opciones_por_pregunta: list[int], con_vista: bool = True) -> dict:
+def centros_version() -> list[tuple[float, float]]:
+    return [(VERSION_X + j * VERSION_PASO, VERSION_Y) for j in range(len(LETRAS_VERSION))]
+
+
+def leer_hoja(imagen_bytes: bytes, opciones_por_pregunta: list[int], con_vista: bool = True,
+              versiones: dict[str, list[int]] | None = None, version: str | None = None) -> dict:
     """
     Lee una foto de la hoja de respuestas.
-    Devuelve {lectura: [{indice, estado, rellenos}], vista: data URL | None}. Lanza HojaIlegible.
+    Devuelve {lectura: [{indice, estado, rellenos}], vista: data URL | None, version, version_leida}.
+    Lanza HojaIlegible.
+
+    2.6: `versiones` = {letra: opciones por pregunta de esa versión} si el examen tiene versiones impresas.
+    Primero se lee la fila "Versión" y luego los círculos con la disposición de esa versión. `version`
+    obliga a usar una (el docente la corrige). Sin fila marcada (hojas de antes), la A.
     """
+    versiones = versiones or {"A": opciones_por_pregunta}
     geometria = disposicion(opciones_por_pregunta)
     if geometria is None:
         raise HojaIlegible("Este examen tiene demasiadas preguntas u opciones para calificarse con foto.")
@@ -251,9 +268,24 @@ def leer_hoja(imagen_bytes: bytes, opciones_por_pregunta: list[int], con_vista: 
     # Otsu sobre la hoja enderezada: tinta oscura contra papel; el gris claro de las letras queda como papel
     _, binaria = cv2.threshold(cv2.GaussianBlur(enderezada, (3, 3), 0), 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
+    # 2.6: la versión (el número de preguntas es el mismo en todas: el recuadro mide lo mismo)
+    rellenos_version = [round(_relleno(binaria, x, y), 3) for x, y in centros_version()]
+    indice_version, estado_version = decidir(rellenos_version)
+    leida = LETRAS_VERSION[indice_version] if estado_version == "ok" else None
+    elegida = version if version in versiones else leida if leida in versiones else "A"
+    if elegida != "A" or "A" not in versiones:
+        geometria = disposicion(versiones[elegida])
+        if geometria is None:
+            raise HojaIlegible("Esta versión tiene demasiadas preguntas u opciones para calificarse con foto.")
+
     lectura = []
     for circulos in geometria["centros"]:
         rellenos = [round(_relleno(binaria, x, y), 3) for x, y in circulos]
         indice, estado = decidir(rellenos)
         lectura.append({"indice": indice, "estado": estado, "rellenos": rellenos})
-    return {"lectura": lectura, "vista": _vista_de_control(enderezada, geometria["centros"], lectura) if con_vista else None}
+    vista = None
+    if con_vista:
+        fila = {"indice": LETRAS_VERSION.index(elegida), "estado": "ok" if leida == elegida else "dudosa", "rellenos": rellenos_version}
+        vista = _vista_de_control(enderezada, geometria["centros"] + ([centros_version()] if len(versiones) > 1 else []),
+                                  lectura + ([fila] if len(versiones) > 1 else []))
+    return {"lectura": lectura, "vista": vista, "version": elegida, "version_leida": leida}

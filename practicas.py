@@ -7,14 +7,17 @@ fragmentos del documento de las preguntas que falló (la `fuente` que guardó la
   si la pregunta es anterior a ese campo; si no tiene fuente (p. ej. pregunta manual), la
   pregunta con su clave y su justificación. Los fragmentos repetidos se usan una sola vez.
 - Límite propio del estudiante: PRACTICAS_DIARIAS por día (no gasta los créditos del docente).
-- La práctica trae la clave: el frontend corrige cada pregunta al instante. Al terminar se
-  guardan las respuestas y los aciertos.
+- Tipos (4.2): siempre opción múltiple, más los tipos de las preguntas falladas (verdadero/falso,
+  respuesta corta). Las de opción traen la clave y el frontend las corrige al instante; cada
+  respuesta corta se califica con la IA al responderla (POST .../corregir), una vez por pregunta
+  (no gasta créditos; la práctica ya tiene su límite diario). Al terminar se guardan las respuestas
+  y los aciertos (una corta cuenta como acierto si valió 1).
 - El docente no ve las prácticas, solo cuántas terminó cada estudiante (en Resultados).
 """
 import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -23,7 +26,10 @@ from database import Cuestionario, Intento, Practica, Usuario, ahora_utc, get_db
 from generacion import generar_practica, agregar_fuentes, RespuestaInvalida
 from identificadores import cortas_actuales, respuestas_para_mostrar
 from calificacion import es_respuesta_corta
+from generacion import OPCION_MULTIPLE, tipos_validos
 import configuracion
+import respuestas_cortas
+import versiones
 
 router = APIRouter(tags=["practicas"])
 
@@ -35,6 +41,10 @@ MAX_PREGUNTAS = 8
 
 class RespuestasPractica(BaseModel):
     respuestas: dict[str, str]
+
+
+class RespuestaCortaPractica(BaseModel):
+    respuesta: str = Field(min_length=1, max_length=respuestas_cortas.MAX_TEXTO)
 
 
 # ---------- Lógica (sin FastAPI, para probarla directo) ----------
@@ -87,9 +97,14 @@ def construir_contexto_practica(fragmentos: list[dict]) -> str:
 def errores_para_prompt(preguntas: list, indices: list[int], respuestas: dict) -> list[dict]:
     return [
         {"pregunta": preguntas[i].get("pregunta"), "respuesta_correcta": preguntas[i].get("respuesta_correcta"),
-         "elegida": respuestas.get(str(i))}
+         "elegida": respuestas.get(str(i)), "tipo": preguntas[i].get("tipo") or OPCION_MULTIPLE}
         for i in indices
     ]
+
+
+def tipos_de_practica(preguntas: list, indices: list[int]) -> list[str]:
+    """Opción múltiple siempre, más los tipos de lo que falló (una práctica solo de V/F sería muy pobre)."""
+    return tipos_validos([OPCION_MULTIPLE] + [preguntas[i].get("tipo") or OPCION_MULTIPLE for i in indices])
 
 
 def con_fuentes_validas(preguntas: list[dict], fragmentos: list[dict]) -> list[dict]:
@@ -124,6 +139,7 @@ def practica_a_dict(practica: Practica) -> dict:
         "aciertos": practica.aciertos,
         "fecha": practica.fecha,
         "fecha_terminada": practica.fecha_terminada,
+        "respuestas_cortas": practica.respuestas_cortas or {},
     }
 
 
@@ -178,7 +194,8 @@ def crear_practica(intento_id: int, usuario: Usuario = Depends(usuario_actual), 
     if not configuracion.respuestas_visibles(cuestionario, ahora_utc()):
         raise HTTPException(status_code=403, detail="Podrás practicar cuando tu docente muestre las respuestas de esta evaluación.")
 
-    preguntas = cuestionario.preguntas_json or []
+    # 2.6: las preguntas con la versión que le tocó (practica lo que de verdad vio y falló)
+    preguntas = versiones.preguntas_efectivas(cuestionario.preguntas_json or [], intento.orden)
     # Los ids guardados, traducidos a los textos actuales (4.6): se comparan con respuesta_correcta
     respuestas, _ = respuestas_para_mostrar(preguntas, intento.respuestas, cortas=intento.respuestas_cortas)
     falladas = preguntas_falladas(preguntas, respuestas, cortas_actuales(preguntas, intento.respuestas_cortas))
@@ -196,6 +213,7 @@ def crear_practica(intento_id: int, usuario: Usuario = Depends(usuario_actual), 
             construir_contexto_practica(fragmentos),
             numero_de_preguntas(len(falladas)),
             errores_para_prompt(preguntas, falladas, respuestas),
+            tipos=tipos_de_practica(preguntas, falladas),
         )
     except RespuestaInvalida as e:
         raise HTTPException(status_code=502, detail=str(e))
@@ -237,8 +255,33 @@ def terminar_practica(practica_id: int, datos: RespuestasPractica, usuario: Usua
         preguntas = practica.preguntas_json or []
         respuestas = {k: v for k, v in datos.respuestas.items() if k.isdigit() and int(k) < len(preguntas)}
         practica.respuestas = respuestas
-        practica.aciertos = len(preguntas) - len(preguntas_falladas(preguntas, respuestas))
+        practica.aciertos = len(preguntas) - len(preguntas_falladas(preguntas, respuestas, practica.respuestas_cortas))
         practica.fecha_terminada = ahora_utc()
         db.commit()
         db.refresh(practica)
     return {"practica": practica_a_dict(practica)}
+
+
+@router.post("/api/practicas/{practica_id}/preguntas/{indice}/corregir")
+def corregir_respuesta_corta(practica_id: int, indice: int, datos: RespuestaCortaPractica,
+                             usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
+    """
+    4.2: califica con la IA la respuesta corta de una pregunta de la práctica. Una vez por pregunta: si ya
+    se calificó, devuelve esa calificación. Si la IA falla, 502 y se puede volver a intentar.
+    """
+    practica = _practica_propia(practica_id, usuario, db)
+    preguntas = practica.preguntas_json or []
+    if indice < 0 or indice >= len(preguntas) or not es_respuesta_corta(preguntas[indice]):
+        raise HTTPException(status_code=404, detail="Esa pregunta no es de respuesta corta.")
+    cortas = dict(practica.respuestas_cortas or {})
+    if str(indice) in cortas:
+        return {"correccion": cortas[str(indice)]}
+    if practica.fecha_terminada is not None:
+        raise HTTPException(status_code=409, detail="Esta práctica ya terminó.")
+    correccion = respuestas_cortas.corregir_una(preguntas[indice], datos.respuesta)
+    if correccion is None:
+        raise HTTPException(status_code=502, detail="No se pudo calificar tu respuesta. Intenta de nuevo en unos segundos.")
+    cortas[str(indice)] = correccion
+    practica.respuestas_cortas = cortas  # diccionario nuevo: SQLAlchemy detecta el cambio del JSON
+    db.commit()
+    return {"correccion": correccion}

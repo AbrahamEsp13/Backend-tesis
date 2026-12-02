@@ -56,6 +56,14 @@ class Cuestionario(Base):
     mostrar_respuestas = Column(String, nullable=True)    # 'al_entregar' (None) | 'despues_del_cierre' | 'nunca'
     barajar_preguntas = Column(Boolean, nullable=True)    # 2.6: otro orden de preguntas en cada intento
     barajar_opciones = Column(Boolean, nullable=True)     # 2.6: otro orden de opciones en cada intento
+    preguntas_equivalentes = Column(Boolean, nullable=True)  # 2.6: original o versión equivalente al azar
+    versiones_impresas = Column(JSON, nullable=True)      # 2.6: versiones B, C, D en papel (versiones_impresas.py)
+    # Comunidad (4.4, comunidad.py)
+    nivel_educativo = Column(String, nullable=True)       # 'primaria' | 'secundaria' | 'bachillerato' | 'universidad' | 'posgrado' | 'otro'
+    descripcion_comunidad = Column(String, nullable=True)
+    fecha_compartido = Column(DateTime, nullable=True)    # la primera vez que se compartió
+    veces_clonado = Column(Integer, nullable=True)        # clonaciones hechas por otros docentes
+    clonado_de = Column(Integer, nullable=True)           # en una copia: id del examen original
 
 class Usuario(Base):
     __tablename__ = "usuarios"
@@ -76,6 +84,7 @@ class Usuario(Base):
     complejidad_preferida = Column(String, nullable=True)  # preferencia del generador IA (docentes)
     regeneraciones_usadas = Column(Integer, nullable=True)  # preguntas regeneradas hoy (4.3); se reinicia con los créditos
     version_sesion = Column(Integer, nullable=True)  # 4.7: va en el token; al restablecer la contraseña sube y cierra las sesiones
+    correo_notificaciones = Column(Boolean, nullable=True)  # 4.8: avisos por correo (None = sí)
 
 class Intento(Base):
     """Una entrega de un estudiante. Cada reintento es un registro nuevo."""
@@ -150,6 +159,7 @@ class Practica(Base):
     aciertos = Column(Integer, nullable=True)
     fecha = Column(DateTime, default=ahora_utc)
     fecha_terminada = Column(DateTime, nullable=True)
+    respuestas_cortas = Column(JSON, nullable=True)     # 4.2: { "<índice>": {texto, puntaje, comentario, estado} }
 
 class FormatoImpresion(Base):
     """Encabezado de hoja que el docente diseña para imprimir sus exámenes (4.5). Ver formatos.py."""
@@ -165,6 +175,17 @@ class FormatoImpresion(Base):
     fecha_creacion = Column(DateTime, default=ahora_utc)
     fecha_actualizacion = Column(DateTime, default=ahora_utc)
 
+class ValoracionComunidad(Base):
+    """Estrellas (1 a 5) que un docente da a un examen de otro en la comunidad (4.4)."""
+    __tablename__ = "valoraciones_comunidad"
+    __table_args__ = (UniqueConstraint("cuestionario_id", "docente_id"),)
+
+    id = Column(Integer, primary_key=True)
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    docente_id = Column(Integer, index=True, nullable=False)
+    estrellas = Column(Integer, nullable=False)
+    fecha = Column(DateTime, default=ahora_utc)
+
 class RestablecimientoPassword(Base):
     """Enlace para restablecer la contraseña (4.7). Solo se guarda el hash del token."""
     __tablename__ = "restablecimientos_password"
@@ -175,6 +196,20 @@ class RestablecimientoPassword(Base):
     expira = Column(DateTime, nullable=False)
     usado = Column(Boolean, default=False, nullable=False)
     fecha = Column(DateTime, default=ahora_utc)
+
+class Notificacion(Base):
+    """Aviso dentro de la app (4.8). Ver notificaciones.py."""
+    __tablename__ = "notificaciones"
+
+    id = Column(Integer, primary_key=True)
+    usuario_id = Column(Integer, index=True, nullable=False)       # a quién se avisa
+    tipo = Column(String, nullable=False)                          # 'nuevo_examen' | 'por_vencer' | 'entregas'
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    cantidad = Column(Integer, default=1, nullable=False)          # entregas agrupadas sin leer
+    actor_id = Column(Integer, nullable=True)                      # último estudiante que entregó
+    leida = Column(Boolean, default=False, nullable=False)
+    fecha = Column(DateTime, default=ahora_utc, nullable=False)    # la última vez que cambió
+    correo_enviado = Column(DateTime, nullable=True)               # cuándo se mandó por correo (avisos_correo.py)
 
 class Clase(Base):
     """Grupo de un docente. Los estudiantes se unen con el código de acceso."""
@@ -213,7 +248,7 @@ Base.metadata.create_all(bind=engine)
 # create_all no agrega columnas nuevas a tablas que ya existen: se agregan aquí.
 # (Solo columnas opcionales; cada una se agrega una vez y después se omite.)
 COLUMNAS_NUEVAS = {
-    Usuario.__tablename__: {"complejidad_preferida": "VARCHAR", "regeneraciones_usadas": "INTEGER", "version_sesion": "INTEGER"},
+    Usuario.__tablename__: {"complejidad_preferida": "VARCHAR", "regeneraciones_usadas": "INTEGER", "version_sesion": "INTEGER", "correo_notificaciones": "BOOLEAN"},
     Cuestionario.__tablename__: {
         "complejidad": "VARCHAR",
         "fecha_limite": "TIMESTAMP",
@@ -222,8 +257,17 @@ COLUMNAS_NUEVAS = {
         "mostrar_respuestas": "VARCHAR",
         "barajar_preguntas": "BOOLEAN",
         "barajar_opciones": "BOOLEAN",
+        "preguntas_equivalentes": "BOOLEAN",
+        "versiones_impresas": "JSON",
+        "nivel_educativo": "VARCHAR",
+        "descripcion_comunidad": "VARCHAR",
+        "fecha_compartido": "TIMESTAMP",
+        "veces_clonado": "INTEGER",
+        "clonado_de": "INTEGER",
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
+    Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP"},
+    Practica.__tablename__: {"respuestas_cortas": "JSON"},
     Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON"},
     InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON"},
 }

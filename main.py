@@ -41,6 +41,11 @@ import hojas
 import versiones
 import recuperacion
 import respuestas_cortas
+import comunidad
+import notificaciones
+import banco
+import variantes
+import versiones_impresas
 
 # --- AUTENTICACIÓN (JWT) ---
 from auth import crear_token, usuario_actual, docente_actual, exigir_mismo_usuario, cuestionario_propio
@@ -95,7 +100,17 @@ class PerfilUpdate(BaseModel):
     especialidad: str | None = None
     foto_perfil: str | None = None
 
-app = FastAPI(title="API Backend Tesis E-Learning", version="1.0")
+import avisos_correo
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def ciclo_de_vida(_app):
+    # 4.8: tarea periódica de los avisos por correo (AVISOS_CORREO_MINUTOS=0 la desactiva)
+    avisos_correo.iniciar_tarea_periodica()
+    yield
+    avisos_correo.detener_tarea_periodica()
+
+app = FastAPI(title="API Backend Tesis E-Learning", version="1.0", lifespan=ciclo_de_vida)
 
 # Orígenes del frontend que pueden llamar a la API, separados por comas en CORS_ORIGINS
 # (p. ej. "https://quizai.vercel.app,http://localhost:5173"). Sin la variable, solo desarrollo local.
@@ -125,6 +140,11 @@ app.include_router(formatos.router)
 app.include_router(hojas.router)
 app.include_router(recuperacion.router)
 app.include_router(respuestas_cortas.router)
+app.include_router(comunidad.router)
+app.include_router(notificaciones.router)
+app.include_router(banco.router)
+app.include_router(variantes.router)
+app.include_router(versiones_impresas.router)
 
 # 4.6: ids estables en las opciones de los exámenes y en las respuestas de los intentos antiguos.
 # Es idempotente; si falla, la app arranca igual (los datos sin ids se siguen calificando por texto).
@@ -170,6 +190,7 @@ def usuario_a_dict(usuario: Usuario) -> dict:
         "institucion": usuario.institucion,
         "especialidad": usuario.especialidad,
         "complejidad_preferida": usuario.complejidad_preferida or COMPLEJIDAD_PREDETERMINADA,
+        "correo_notificaciones": usuario.correo_notificaciones is not False,  # 4.8 (None = sí)
     }
 
 MAX_TAMANO_PDF = 25 * 1024 * 1024  # 25 MB (el mismo límite que muestra el frontend)
@@ -342,9 +363,12 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
                 practicas.borrar_practicas(db, cuestionario_ids=ids)
                 configuracion.borrar_inicios(db, cuestionario_ids=ids)
                 clases.borrar_asignaciones_de_cuestionarios(ids, db)
+                comunidad.borrar_valoraciones(db, cuestionario_ids=ids)
+                notificaciones.borrar_notificaciones(db, cuestionario_ids=ids)
                 db.query(Cuestionario).filter(Cuestionario.id.in_(ids)).delete(synchronize_session=False)
             clases.borrar_clases_de_docente(usuario.id, db)
             formatos.borrar_formatos(db, usuario.id)
+            comunidad.borrar_valoraciones(db, docente_id=usuario.id)
         else:
             db.query(Intento).filter(Intento.estudiante_id == usuario.id).delete(synchronize_session=False)
             reportes.borrar_reportes(db, estudiante_id=usuario.id)
@@ -352,6 +376,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
             configuracion.borrar_inicios(db, estudiante_id=usuario.id)
             clases.borrar_membresias_de_estudiante(usuario.id, db)
         recuperacion.borrar_restablecimientos(db, usuario.id)
+        notificaciones.borrar_notificaciones(db, usuario_id=usuario.id)
         db.delete(usuario)
         db.commit()
     except Exception as e:
@@ -402,6 +427,7 @@ def publicar_cuestionario(cuestionario_id: int, datos: Publicacion | None = None
         clases.sincronizar_asignaciones(cuestionario, datos.clases, usuario, db)
     cuestionario.publicado = True
     db.commit()
+    notificaciones.examen_disponible(db, cuestionario)  # 4.8: aviso a los estudiantes de sus clases
     return {"mensaje": "Cuestionario publicado exitosamente", "clases": clases.ids_clases_de_cuestionario(cuestionario.id, db)}
 
 @app.put("/api/cuestionarios/{cuestionario_id}/despublicar")
@@ -419,6 +445,8 @@ def eliminar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docen
     practicas.borrar_practicas(db, cuestionario_ids=[cuestionario.id])
     configuracion.borrar_inicios(db, cuestionario_ids=[cuestionario.id])
     clases.borrar_asignaciones_de_cuestionarios([cuestionario.id], db)
+    comunidad.borrar_valoraciones(db, cuestionario_ids=[cuestionario.id])
+    notificaciones.borrar_notificaciones(db, cuestionario_ids=[cuestionario.id])
     db.delete(cuestionario)
     db.commit()
     return {"mensaje": "Cuestionario eliminado exitosamente"}
@@ -426,8 +454,13 @@ def eliminar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docen
 @app.put("/api/cuestionarios/{id}")
 def actualizar_cuestionario(id: int, datos: ActualizarCuestionario, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
     cuestionario = cuestionario_propio(id, usuario, db)
+    # 2.6: las versiones equivalentes se conservan aunque el editor no las envíe (se quitan con su endpoint)
+    anteriores = {p.get("id"): p["variantes"] for p in cuestionario.preguntas_json or []
+                  if isinstance(p, dict) and p.get("id") and p.get("variantes")}
+    nuevas = [p if not isinstance(p, dict) or "variantes" in p or p.get("id") not in anteriores
+              else {**p, "variantes": anteriores[p["id"]]} for p in datos.preguntas_json]
     # Conserva los ids de las opciones y recalcula id_correcta (4.6)
-    cuestionario.preguntas_json = normalizar_preguntas(datos.preguntas_json)
+    cuestionario.preguntas_json = normalizar_preguntas(nuevas)
     # Los reportes siguen a su pregunta (por id); los de preguntas borradas o regeneradas se eliminan
     reportes.sincronizar_reportes(db, cuestionario)
     db.commit()
@@ -450,6 +483,10 @@ def cuestionario_para_estudiante(cuestionario: Cuestionario) -> dict:
         "preguntas_json": ocultar_respuestas(cuestionario.preguntas_json or []),
         "configuracion": configuracion.configuracion_a_dict(cuestionario),
     }
+
+def ocultar_variantes(preguntas: list) -> list:
+    """Las versiones equivalentes que no le tocaron no son para el estudiante (2.6)."""
+    return [{k: v for k, v in p.items() if k != "variantes"} for p in preguntas or []]
 
 def preguntas_con_ids(cuestionario: Cuestionario, db: Session) -> list:
     """Las preguntas del examen; si alguna no tiene ids (datos antiguos), se los asigna y guarda."""
@@ -510,7 +547,8 @@ def entregar_intento(cuestionario_id: int, datos: EntregaIntento, usuario: Usuar
         raise HTTPException(status_code=400, detail="Esta evaluación tiene tiempo o intentos limitados: vuelve a iniciarla.")
     tiempo_servidor, fuera_de_tiempo = configuracion.evaluar_entrega(cuestionario, inicio, ahora)
 
-    preguntas = preguntas_con_ids(cuestionario, db)
+    # 2.6: con las versiones equivalentes que le tocaron en este intento (las mismas posiciones e ids)
+    preguntas = versiones.preguntas_efectivas(preguntas_con_ids(cuestionario, db), inicio.orden if inicio else None)
     # Solo se guardan respuestas a preguntas que existen, como ids de opción
     respuestas = respuestas_a_ids(preguntas, datos.respuestas)
     # La seguridad solo cuenta en preguntas respondidas
@@ -536,6 +574,7 @@ def entregar_intento(cuestionario_id: int, datos: EntregaIntento, usuario: Usuar
     )
     if inicio is not None:
         inicio.entregado = True
+    notificaciones.entrega_nueva(db, cuestionario, usuario.id)  # 4.8: aviso al docente
     try:
         db.add(intento)
         db.commit()
@@ -544,6 +583,7 @@ def entregar_intento(cuestionario_id: int, datos: EntregaIntento, usuario: Usuar
         db.rollback()
         print(f"ERROR al guardar el intento: {e}")
         raise HTTPException(status_code=500, detail="No se pudo guardar tu evaluación. Intenta entregarla de nuevo.")
+    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, notificaciones.TIPOS_ESTUDIANTE)
 
     visibles = configuracion.respuestas_visibles(cuestionario, ahora)
     return {
@@ -588,14 +628,16 @@ def revisar_intento(intento_id: int, usuario: Usuario = Depends(usuario_actual),
         raise HTTPException(status_code=403, detail="No puedes ver este intento.")
     es_docente = usuario.id == cuestionario.usuario_id
     visibles = es_docente or configuracion.respuestas_visibles(cuestionario, ahora_utc())
+    # 2.6: las preguntas como las vio el estudiante (con sus versiones equivalentes)
+    preguntas = versiones.preguntas_efectivas(cuestionario.preguntas_json or [], intento.orden)
     if es_docente:
-        preguntas_mostradas = cuestionario.preguntas_json or []
+        preguntas_mostradas = [{k: v for k, v in p.items() if k != "variantes"} for p in preguntas]
     elif visibles:
-        preguntas_mostradas = valoraciones.sin_valoraciones(cuestionario.preguntas_json)
+        preguntas_mostradas = valoraciones.sin_valoraciones(ocultar_variantes(preguntas))
     else:
-        preguntas_mostradas = ocultar_respuestas(cuestionario.preguntas_json or [])
+        preguntas_mostradas = ocultar_respuestas(preguntas)
     return {
-        "intento": intento_a_dict(intento, cuestionario.preguntas_json or [], con_correccion=visibles),
+        "intento": intento_a_dict(intento, preguntas, con_correccion=visibles),
         "examen": {
             "id": cuestionario.id,
             "nombre_examen": cuestionario.nombre_examen or cuestionario.nombre_documento,
@@ -619,6 +661,8 @@ def listar_intentos(cuestionario_id: int, usuario: Usuario = Depends(docente_act
     """
     cuestionario = cuestionario_propio(cuestionario_id, usuario, db)
     configuracion.entregar_vencidos(db, cuestionario_ids=[cuestionario.id])
+    # 4.8: al ver los resultados, el aviso de entregas nuevas de este examen ya cumplió
+    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, ("entregas",))
     filas = db.query(Intento, Usuario.nombre, Usuario.correo) \
         .join(Usuario, Intento.estudiante_id == Usuario.id) \
         .filter(Intento.cuestionario_id == cuestionario.id) \
@@ -641,81 +685,15 @@ def listar_intentos(cuestionario_id: int, usuario: Usuario = Depends(docente_act
     }
 
 
-# ==========================================================
-# NUEVOS ENDPOINTS: MERCADO COMUNITARIO DE DOCENTES
-# ==========================================================
-
-@app.get("/api/comunidad/cuestionarios")
-def obtener_cuestionarios_comunidad(usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
-    """Obtiene todos los exámenes compartidos públicamente haciendo un JOIN para traer el nombre del autor"""
-    try:
-        registro_compartidos = db.query(
-            Cuestionario.id,
-            Cuestionario.nombre_examen,
-            Cuestionario.materia,
-            Cuestionario.preguntas_json,
-            Cuestionario.nombre_documento,
-            Usuario.nombre.label("nombre_autor")
-        ).join(Usuario, Cuestionario.usuario_id == Usuario.id).filter(Cuestionario.compartido_comunidad == True).order_by(Cuestionario.id.desc()).all()
-        
-        # Mapeamos el resultado a un formato JSON limpio que entienda React
-        comunidad_data = []
-        for item in registro_compartidos:
-            comunidad_data.append({
-                "id": item.id,
-                "nombre_examen": item.nombre_examen,
-                "materia": item.materia,
-                "nombre_documento": item.nombre_documento,
-                "autor": item.nombre_autor,
-                "num_preguntas": len(item.preguntas_json) if item.preguntas_json else 0
-            })
-            
-        return {"data": comunidad_data}
-    except Exception as e:
-        print(f"ERROR en Comunidad: {e}")
-        raise HTTPException(status_code=500, detail="Error al cargar la comunidad.")
-
-@app.put("/api/cuestionarios/{cuestionario_id}/compartir")
-def compartir_en_comunidad(cuestionario_id: int, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
-    """Cambia el interruptor para hacer el examen público en el mercado comunitario"""
-    cuestionario = cuestionario_propio(cuestionario_id, usuario, db)
-    cuestionario.compartido_comunidad = True
-    db.commit()
-    return {"status": "success", "mensaje": "Examen compartido en la comunidad con éxito"}
-
-@app.post("/api/cuestionarios/{cuestionario_id}/clonar")
-def clonar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
-    """Toma un examen de la comunidad (o uno propio), crea un clon añadiendo '(Copia)' y se lo asigna al docente del token"""
-    cuestionario_original = db.query(Cuestionario).filter(Cuestionario.id == cuestionario_id).first()
-    if not cuestionario_original:
-        raise HTTPException(status_code=404, detail="Cuestionario base no encontrado")
-    # Solo se pueden clonar exámenes compartidos en la comunidad (o los propios), no los privados de otros
-    if not cuestionario_original.compartido_comunidad and cuestionario_original.usuario_id != usuario.id:
-        raise HTTPException(status_code=403, detail="Este cuestionario no está compartido en la comunidad.")
-
-    try:
-        nuevo_clon = Cuestionario(
-            nombre_examen=f"{cuestionario_original.nombre_examen} (Copia)",
-            nombre_documento=cuestionario_original.nombre_documento,
-            materia=cuestionario_original.materia,
-            complejidad=cuestionario_original.complejidad,
-            preguntas_json=valoraciones.sin_valoraciones(cuestionario_original.preguntas_json),
-            usuario_id=usuario.id,       # <--- Se asigna al docente que lo clonó (del token)
-            publicado=False,             # Nace como borrador privado
-            compartido_comunidad=False   # No se vuelve a auto-compartir
-        )
-        db.add(nuevo_clon)
-        db.commit()
-        db.refresh(nuevo_clon)
-        return {"status": "success", "mensaje": "Examen clonado exitosamente"}
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"No se pudo clonar el examen: {str(e)}")
-
-
 # ==========================================
 # RUTAS DE AUTENTICACIÓN (LOGIN Y REGISTRO)
 # ==========================================
+
+@app.get("/api/salud")
+def salud():
+    """Responde en cuanto el servidor está encendido (sin tocar la base). El frontend lo llama al abrir
+    el inicio de sesión para "despertar" el servidor del hosting mientras el usuario escribe."""
+    return {"ok": True}
 
 @app.post("/api/auth/register")
 def registrar_usuario(datos: RegistroUsuario, db: Session = Depends(get_db)):

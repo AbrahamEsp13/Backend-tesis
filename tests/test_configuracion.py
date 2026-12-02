@@ -130,7 +130,7 @@ def test_segundos_restantes_respeta_la_fecha_limite(cliente, clase_con_examen):
 
 @pytest.fixture
 def sin_ia(monkeypatch):
-    monkeypatch.setattr(practicas, "generar_practica", lambda contexto, n, errores: [
+    monkeypatch.setattr(practicas, "generar_practica", lambda contexto, n, errores, tipos=None: [
         {"pregunta": "n", "opciones": ["a) x", "b) y"], "respuesta_correcta": "a) x", "justificacion_pedagogica": "j",
          "puntuacion": 1, "fragmento": 1, "cita": ""}])
 
