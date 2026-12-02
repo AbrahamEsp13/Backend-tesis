@@ -43,6 +43,7 @@ import recuperacion
 import respuestas_cortas
 import comunidad
 import notificaciones
+import banco
 
 # --- AUTENTICACIÓN (JWT) ---
 from auth import crear_token, usuario_actual, docente_actual, exigir_mismo_usuario, cuestionario_propio
@@ -129,6 +130,7 @@ app.include_router(recuperacion.router)
 app.include_router(respuestas_cortas.router)
 app.include_router(comunidad.router)
 app.include_router(notificaciones.router)
+app.include_router(banco.router)
 
 # 4.6: ids estables en las opciones de los exámenes y en las respuestas de los intentos antiguos.
 # Es idempotente; si falla, la app arranca igual (los datos sin ids se siguen calificando por texto).
