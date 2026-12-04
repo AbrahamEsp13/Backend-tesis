@@ -231,6 +231,8 @@ class ClaseEstudiante(Base):
     clase_id = Column(Integer, index=True, nullable=False)
     estudiante_id = Column(Integer, index=True, nullable=False)
     fecha_union = Column(DateTime, default=ahora_utc)
+    # 5.13: número de lista en la clase (1 a 99); lo rellena en la hoja de respuestas para que la foto lo reconozca
+    numero_lista = Column(Integer, nullable=True)
 
 class ClaseCuestionario(Base):
     """Asignación: el cuestionario está disponible para la clase (si además está publicado)."""
@@ -266,6 +268,7 @@ COLUMNAS_NUEVAS = {
         "clonado_de": "INTEGER",
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
+    ClaseEstudiante.__tablename__: {"numero_lista": "INTEGER"},
     Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP"},
     Practica.__tablename__: {"respuestas_cortas": "JSON"},
     Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON"},

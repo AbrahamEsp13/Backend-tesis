@@ -10,10 +10,13 @@ import lectura_hojas as lh
 PX_MM = 4.0  # resolución de la "impresión" sintética
 
 
-def dibujar_hoja(opciones_por_pregunta, marcadas, *, logo=True, lapiz=False, multiple=(), tenue=(), version=None):
+def dibujar_hoja(opciones_por_pregunta, marcadas, *, logo=True, lapiz=False, multiple=(), tenue=(), version=None,
+                 diseno="actual", numero=None):
     """Una hoja carta con encabezado (y un logo cuadrado como distractor) y el recuadro de respuestas.
-    version: letra de la versión impresa (2.6): dibuja la fila "Versión" con su círculo relleno."""
-    geo = lh.disposicion(opciones_por_pregunta)
+    version: letra de la versión impresa (2.6): dibuja la fila "Versión" con su círculo relleno.
+    diseno: "actual" (con número de lista y su firma, 5.13) o "anterior" (hojas impresas antes).
+    numero: número de lista que rellenó el alumno: (decenas o None, unidades o None), o un entero."""
+    geo = lh.disposicion(opciones_por_pregunta, diseno)
     hoja = np.full((int(279 * PX_MM), int(216 * PX_MM)), 255, np.uint8)
     ox, oy = 18.0, 70.0  # posición del recuadro en la hoja (mm)
     mm = lambda x, y: (int((ox + x) * PX_MM), int((oy + y) * PX_MM))  # noqa: E731
@@ -29,8 +32,18 @@ def dibujar_hoja(opciones_por_pregunta, marcadas, *, logo=True, lapiz=False, mul
 
     radio = int(lh.DIAMETRO / 2 * PX_MM)
     color_relleno = 90 if lapiz else 0
+    if diseno == "actual":
+        x0, y0, x1, y1 = lh.FIRMA
+        cv2.rectangle(hoja, mm(x0, y0), mm(x1, y1), 0, -1)
+        if isinstance(numero, int):
+            numero = (numero // 10, numero % 10)
+        for k, circulos in enumerate(lh.centros_numero()):
+            for d, (x, y) in enumerate(circulos):
+                cv2.circle(hoja, mm(x, y), radio, 0, 1)
+                if numero is not None and numero[k] == d:
+                    cv2.circle(hoja, mm(x, y), radio - 1, color_relleno, -1)
     if version is not None:
-        for j, (x, y) in enumerate(lh.centros_version()):
+        for j, (x, y) in enumerate(lh.centros_version(diseno)):
             cv2.circle(hoja, mm(x, y), radio, 0, 1)
             if lh.LETRAS_VERSION[j] == version:
                 cv2.circle(hoja, mm(x, y), radio, 0, -1)
@@ -128,3 +141,46 @@ def test_decidir():
     assert lh.decidir([0.5, 0.35, 0.0, 0.0]) == (0, "dudosa")
     assert lh.decidir([0.02, 0.05, 0.1, 0.0]) == (None, "vacia")
     assert math.isclose(lh.UMBRAL_MARCADA, 0.45)
+
+
+# ---------- 5.13 Número de lista ----------
+
+@pytest.mark.parametrize("numero,esperado", [(27, 27), (7, 7), ((None, 7), 7), ((3, None), None)])
+def test_lee_el_numero_de_lista(numero, esperado):
+    opciones = [4] * 8
+    marcadas = {0: 1, 1: 2, 2: 3, 3: 0, 4: 1, 5: 2, 6: 3, 7: 0}
+    foto = fotografiar(dibujar_hoja(opciones, marcadas, numero=numero), angulo=-4, perspectiva=0.03, semilla=3)
+    resultado = lh.leer_hoja(foto, opciones)
+    assert resultado["diseno"] == "actual"
+    assert indices(resultado) == [marcadas[i] for i in range(8)]
+    assert resultado["numero_lista"]["numero"] == esperado
+    assert resultado["numero_lista"]["estado"] == ("ok" if esperado else "dudosa")
+
+
+def test_hoja_sin_numero_de_lista_marcado():
+    foto = fotografiar(dibujar_hoja([4] * 3, {0: 0, 1: 1, 2: 2}))
+    numero = lh.leer_hoja(foto, [4] * 3)["numero_lista"]
+    assert numero["numero"] is None and numero["estado"] == "vacia"
+
+
+@pytest.mark.parametrize("cantidad", [5, 20, 32])
+def test_las_hojas_impresas_antes_se_siguen_leyendo(cantidad):
+    """Sin la firma de 5.13 se usa la disposición anterior (sin número de lista, versión en el centro)."""
+    opciones = [4] * cantidad
+    marcadas = {i: (i * 3) % 4 for i in range(cantidad)}
+    hoja = dibujar_hoja(opciones, marcadas, diseno="anterior", version="B")
+    resultado = lh.leer_hoja(fotografiar(hoja, angulo=6, perspectiva=0.03), opciones, versiones={"A": opciones, "B": opciones})
+    assert resultado["diseno"] == "anterior" and resultado["numero_lista"] is None
+    assert resultado["version"] == "B"
+    assert indices(resultado) == [marcadas[i] for i in range(cantidad)]
+
+
+def test_decidir_numero():
+    vacio = [0.0] * 10
+    uno = lambda d: [0.9 if i == d else 0.0 for i in range(10)]  # noqa: E731
+    assert lh.decidir_numero(uno(2), uno(5)) == {"numero": 25, "estado": "ok"}
+    assert lh.decidir_numero(vacio, uno(9)) == {"numero": 9, "estado": "ok"}
+    assert lh.decidir_numero(vacio, vacio) == {"numero": None, "estado": "vacia"}
+    assert lh.decidir_numero(uno(0), uno(0)) == {"numero": None, "estado": "dudosa"}
+    doble = [0.9 if i in (1, 4) else 0.0 for i in range(10)]
+    assert lh.decidir_numero(uno(1), doble)["estado"] == "multiple"

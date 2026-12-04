@@ -4,9 +4,11 @@ Un estudiante solo ve y puede entregar los cuestionarios publicados que estén
 asignados a alguna de sus clases (ver `cuestionarios_visibles`).
 """
 import secrets
+import unicodedata
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -167,11 +169,30 @@ def crear_clase(datos: NuevaClase, usuario: Usuario = Depends(docente_actual), d
     return {"clase": clase_a_dict(clase, db)}
 
 
+MAX_NUMERO_LISTA = 99  # dos dígitos: lo que cabe en la hoja de respuestas (lectura_hojas.py)
+
+
+class Numeros(BaseModel):
+    # { "<id del estudiante>": número de lista (1 a 99) o null para quitarlo }
+    numeros: dict[str, int | None]
+
+
+def _para_ordenar(nombre: str | None) -> str:
+    """Sin acentos ni mayúsculas: "Ángel" va con la A, no después de la Z."""
+    return "".join(c for c in unicodedata.normalize("NFD", nombre or "") if unicodedata.category(c) != "Mn").casefold()
+
+
+def siguiente_numero(clase_id: int, db: Session) -> int | None:
+    """5.13: el número de lista que le toca a quien se une (el siguiente al mayor), o None si ya no hay."""
+    mayor = db.query(func.max(ClaseEstudiante.numero_lista)).filter(ClaseEstudiante.clase_id == clase_id).scalar() or 0
+    return mayor + 1 if mayor < MAX_NUMERO_LISTA else None
+
+
 @router.get("/{clase_id}")
 def detalle_clase(clase_id: int, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
     """Docente: la clase con sus estudiantes y los cuestionarios asignados."""
     clase = clase_propia(clase_id, usuario, db)
-    estudiantes = db.query(Usuario.id, Usuario.nombre, Usuario.correo, ClaseEstudiante.fecha_union) \
+    estudiantes = db.query(Usuario.id, Usuario.nombre, Usuario.correo, ClaseEstudiante.fecha_union, ClaseEstudiante.numero_lista) \
         .join(ClaseEstudiante, ClaseEstudiante.estudiante_id == Usuario.id) \
         .filter(ClaseEstudiante.clase_id == clase.id) \
         .order_by(Usuario.nombre).all()
@@ -182,7 +203,7 @@ def detalle_clase(clase_id: int, usuario: Usuario = Depends(docente_actual), db:
     return {
         "clase": clase_a_dict(clase, db),
         "estudiantes": [
-            {"id": e.id, "nombre": e.nombre, "correo": e.correo, "fecha_union": e.fecha_union}
+            {"id": e.id, "nombre": e.nombre, "correo": e.correo, "fecha_union": e.fecha_union, "numero_lista": e.numero_lista}
             for e in estudiantes
         ],
         "cuestionarios": [
@@ -190,6 +211,38 @@ def detalle_clase(clase_id: int, usuario: Usuario = Depends(docente_actual), db:
             for c in cuestionarios
         ],
     }
+
+
+@router.put("/{clase_id}/numeros")
+def cambiar_numeros(clase_id: int, datos: Numeros, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
+    """5.13 Docente: cambia números de lista. No se pueden repetir dentro de la clase."""
+    clase = clase_propia(clase_id, usuario, db)
+    membresias = {m.estudiante_id: m for m in db.query(ClaseEstudiante).filter(ClaseEstudiante.clase_id == clase.id)}
+    for clave, numero in datos.numeros.items():
+        if not clave.isdigit() or int(clave) not in membresias:
+            raise HTTPException(status_code=400, detail="Uno de los estudiantes ya no está en la clase.")
+        if numero is not None and not 1 <= numero <= MAX_NUMERO_LISTA:
+            raise HTTPException(status_code=400, detail=f"El número de lista va del 1 al {MAX_NUMERO_LISTA}.")
+        membresias[int(clave)].numero_lista = numero
+    usados = [m.numero_lista for m in membresias.values() if m.numero_lista is not None]
+    repetidos = sorted({n for n in usados if usados.count(n) > 1})
+    if repetidos:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"El número {repetidos[0]} está repetido: cada estudiante necesita el suyo.")
+    db.commit()
+    return detalle_clase(clase_id, usuario, db)
+
+
+@router.post("/{clase_id}/numeros/alfabetico")
+def numerar_alfabeticamente(clase_id: int, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
+    """5.13 Docente: numera la lista por orden alfabético (1, 2, 3...)."""
+    clase = clase_propia(clase_id, usuario, db)
+    filas = db.query(ClaseEstudiante, Usuario.nombre).join(Usuario, Usuario.id == ClaseEstudiante.estudiante_id)         .filter(ClaseEstudiante.clase_id == clase.id).all()
+    ordenadas = sorted(filas, key=lambda f: _para_ordenar(f[1]))
+    for posicion, (membresia, _) in enumerate(ordenadas, start=1):
+        membresia.numero_lista = posicion if posicion <= MAX_NUMERO_LISTA else None
+    db.commit()
+    return detalle_clase(clase_id, usuario, db)
 
 
 @router.put("/{clase_id}")
@@ -296,7 +349,7 @@ def unirse_a_clase(datos: Unirse, usuario: Usuario = Depends(usuario_actual), db
     if ya_inscrito:
         raise HTTPException(status_code=409, detail=f"Ya perteneces a la clase «{clase.nombre}».")
 
-    db.add(ClaseEstudiante(clase_id=clase.id, estudiante_id=usuario.id))
+    db.add(ClaseEstudiante(clase_id=clase.id, estudiante_id=usuario.id, numero_lista=siguiente_numero(clase.id, db)))
     try:
         db.commit()
     except IntegrityError:

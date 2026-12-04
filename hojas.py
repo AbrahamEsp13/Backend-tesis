@@ -6,6 +6,9 @@ Flujo del docente (desde Resultados de un examen):
   3. Revisa y corrige lo leído, elige al estudiante.
   4. POST .../hojas/registrar    -> crea el intento (marcado `en_papel`) calificado con la clave actual.
 
+5.13: la hoja trae el número de lista que rellenó el alumno; el frontend elige solo al estudiante con ese
+número en la clase (el docente lo confirma). Con la hoja impresa antes de 5.13 no hay número.
+
 Solo estudiantes con cuenta e inscritos (el intento aparece en sus resultados, con retroalimentación).
 Un intento en papel cuenta como un intento más (también para los intentos máximos en línea).
 """
@@ -45,7 +48,7 @@ def opciones_por_pregunta(preguntas: list) -> list[int]:
 @router.get("/estudiantes")
 def estudiantes(cuestionario_id: int, usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
     cuestionario = cuestionario_propio(cuestionario_id, usuario, db)
-    filas = db.query(Usuario.id, Usuario.nombre, Usuario.correo, Clase.nombre) \
+    filas = db.query(Usuario.id, Usuario.nombre, Usuario.correo, Clase.nombre, ClaseEstudiante.numero_lista) \
         .join(ClaseEstudiante, ClaseEstudiante.estudiante_id == Usuario.id) \
         .join(Clase, Clase.id == ClaseEstudiante.clase_id) \
         .join(ClaseCuestionario, ClaseCuestionario.clase_id == Clase.id) \
@@ -55,13 +58,14 @@ def estudiantes(cuestionario_id: int, usuario: Usuario = Depends(docente_actual)
         Intento.cuestionario_id == cuestionario.id, Intento.en_papel == True  # noqa: E712
     ).group_by(Intento.estudiante_id).all())
     por_id: dict[int, dict] = {}
-    for estudiante_id, nombre, correo, clase in filas:
+    for estudiante_id, nombre, correo, clase, numero in filas:
         registro = por_id.setdefault(estudiante_id, {
-            "id": estudiante_id, "nombre": nombre, "correo": correo, "clases": [],
+            "id": estudiante_id, "nombre": nombre, "correo": correo, "clases": [], "numeros": [],
             "intentos_en_papel": en_papel.get(estudiante_id, 0),
         })
         if clase not in registro["clases"]:
             registro["clases"].append(clase)
+            registro["numeros"].append({"clase": clase, "numero": numero})  # 5.13: su número de lista en esa clase
     return {
         "estudiantes": list(por_id.values()),
         "versiones": versiones_impresas.letras_de(cuestionario),  # 2.6
@@ -109,6 +113,8 @@ def leer(cuestionario_id: int, foto: UploadFile = File(...), version: str | None
         "version": resultado["version"],
         # True si la versión no se leyó de la hoja (sin marca, borrosa o la eligió el docente)
         "version_sin_leer": len(por_version) > 1 and resultado["version_leida"] != resultado["version"],
+        # 5.13: {numero, estado, rellenos} o None si la hoja es de antes (sin número de lista)
+        "numero_lista": resultado["numero_lista"],
         "preguntas_json": impresas,
     }
 

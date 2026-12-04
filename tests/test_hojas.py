@@ -64,3 +64,36 @@ def test_solo_el_docente_dueno(cliente, clase_con_examen, registrar):
     otro, _ = registrar("otro", "docente")
     assert cliente.get(ruta(clase_con_examen, "estudiantes"), headers=otro).status_code in (403, 404)
     assert cliente.get(ruta(clase_con_examen, "estudiantes"), headers=clase_con_examen["estudiante"]).status_code == 403
+
+
+# ---------- 5.13 Número de lista ----------
+
+def test_numeros_de_lista_y_lectura(cliente, clase_con_examen, registrar):
+    d = clase_con_examen
+    clase_id = d["clase"]["id"]
+    for nombre in ("Zoe", "Ángel"):
+        estudiante, _ = registrar(nombre)
+        cliente.post("/api/clases/unirse", headers=estudiante, json={"codigo": d["clase"]["codigo"]})
+    detalle = cliente.get(f"/api/clases/{clase_id}", headers=d["docente"]).json()
+    # Al unirse, cada quien recibe el siguiente número
+    assert {e["nombre"]: e["numero_lista"] for e in detalle["estudiantes"]} == {"ana": 1, "Zoe": 2, "Ángel": 3}
+
+    # Por orden alfabético (sin distinguir acentos): ana, Ángel, Zoe
+    detalle = cliente.post(f"/api/clases/{clase_id}/numeros/alfabetico", headers=d["docente"]).json()
+    numeros = {e["nombre"]: e["numero_lista"] for e in detalle["estudiantes"]}
+    assert numeros == {"ana": 1, "Ángel": 2, "Zoe": 3}
+
+    ids = {e["nombre"]: e["id"] for e in detalle["estudiantes"]}
+    cambio = cliente.put(f"/api/clases/{clase_id}/numeros", headers=d["docente"], json={"numeros": {str(ids["Zoe"]): 12}})
+    assert {e["nombre"]: e["numero_lista"] for e in cambio.json()["estudiantes"]}["Zoe"] == 12
+    repetido = cliente.put(f"/api/clases/{clase_id}/numeros", headers=d["docente"], json={"numeros": {str(ids["Zoe"]): 1}})
+    assert repetido.status_code == 400 and "repetido" in repetido.json()["detail"]
+    fuera = cliente.put(f"/api/clases/{clase_id}/numeros", headers=d["docente"], json={"numeros": {str(ids["Zoe"]): 100}})
+    assert fuera.status_code == 400
+
+    lista = cliente.get(ruta(d, "estudiantes"), headers=d["docente"]).json()["estudiantes"]
+    assert {e["nombre"]: e["numeros"] for e in lista}["Zoe"] == [{"clase": "3A", "numero": 12}]
+
+    foto = fotografiar(dibujar_hoja([2, 2], {0: 0, 1: 1}, numero=12), angulo=3)
+    leida = cliente.post(ruta(d, "leer"), headers=d["docente"], files={"foto": ("hoja.jpg", foto, "image/jpeg")}).json()
+    assert leida["numero_lista"]["numero"] == 12 and leida["numero_lista"]["estado"] == "ok"

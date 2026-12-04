@@ -14,6 +14,12 @@ Pasos:
   4. Decidir por pregunta: una opción, vacía, más de una (multiple) o dudosa. El docente revisa todo
      antes de registrar: la lectura nunca se guarda sola.
 
+5.13 Número de lista: arriba del recuadro, dos renglones de círculos 0 a 9 (decenas y unidades) que
+rellena el alumno; con él la calificación reconoce al estudiante sola. Para que quepa, los renglones de
+preguntas empiezan más abajo (MARGEN_ARRIBA) y la fila "Versión" pasa a la derecha. Las hojas impresas
+antes siguen valiendo: las nuevas llevan una barra negra delgada (FIRMA) bajo la marca grande; si la foto
+no la tiene, se lee con la disposición anterior (DISENOS["anterior"]).
+
 IMPORTANTE: la disposición (constantes de abajo) debe coincidir con utils/hojaRespuestas.js.
 """
 import base64
@@ -30,7 +36,7 @@ MAX_COLUMNAS = 4
 MAX_OPCIONES = 6
 MARCA_GRANDE = 9.0      # marca de arriba a la izquierda (orientación)
 MARCA = 7.0             # las otras tres
-MARGEN_ARRIBA = 14.0    # de la orilla del recuadro al primer renglón
+MARGEN_ARRIBA = 20.0    # de la orilla del recuadro al primer renglón (14 en las hojas de antes de 5.13)
 MARGEN_ABAJO = 14.0
 ALTO_FILA = 8.0
 X_PRIMER_CIRCULO = 12.0  # dentro de cada columna (antes va el número de la pregunta)
@@ -39,9 +45,22 @@ DIAMETRO = 5.0
 
 # 2.6 versiones impresas: fila "Versión" en el margen de arriba, con el círculo de la letra ya relleno
 VERSION_Y = 7.0
-VERSION_X = 82.5        # centro del círculo de la A; los demás, cada VERSION_PASO
+VERSION_X = 134.0       # centro del círculo de la A; los demás, cada VERSION_PASO (82.5 antes de 5.13)
 VERSION_PASO = 8.0
 LETRAS_VERSION = "ABCD"
+
+# 5.13 número de lista: renglón de decenas y de unidades, círculos 0 a 9
+NUMERO_X = 38.0         # centro del círculo del 0
+NUMERO_PASO = 7.0
+NUMERO_Y = (7.0, 14.0)  # decenas, unidades
+# Firma de la disposición con número de lista: barra negra (x0, y0, x1, y1) bajo la marca grande
+FIRMA = (0.0, 11.0, 2.5, 19.0)
+
+# Disposiciones de hoja que se saben leer: la actual y la de antes de 5.13 (sin número de lista)
+DISENOS = {
+    "actual": {"margen_arriba": MARGEN_ARRIBA, "version_x": VERSION_X, "numero": True},
+    "anterior": {"margen_arriba": 14.0, "version_x": 82.5, "numero": False},
+}
 
 ESCALA = 6.0            # px por mm de la imagen enderezada
 
@@ -54,11 +73,13 @@ class HojaIlegible(ValueError):
     """No se pudo leer la hoja (mensaje para el docente)."""
 
 
-def disposicion(opciones_por_pregunta: list[int]) -> dict | None:
+def disposicion(opciones_por_pregunta: list[int], diseno: str = "actual") -> dict | None:
     """
-    Geometría del recuadro para un examen: {columnas, filas, alto, ancho_columna, centros}.
+    Geometría del recuadro para un examen: {columnas, filas, alto, ancho_columna, centros, diseno}.
     centros[i][j] = (x, y) en mm del círculo j de la pregunta i. None si no cabe (muchas preguntas u opciones).
+    diseno: "actual" o "anterior" (hojas impresas antes de 5.13).
     """
+    margen_arriba = DISENOS[diseno]["margen_arriba"]
     n = len(opciones_por_pregunta)
     if n == 0 or max(opciones_por_pregunta) > MAX_OPCIONES:
         return None
@@ -73,14 +94,15 @@ def disposicion(opciones_por_pregunta: list[int]) -> dict | None:
     for i, opciones in enumerate(opciones_por_pregunta):
         columna, fila = divmod(i, FILAS_POR_COLUMNA)
         x0 = columna * ancho_columna + X_PRIMER_CIRCULO + DIAMETRO / 2
-        y = MARGEN_ARRIBA + fila * ALTO_FILA + ALTO_FILA / 2
+        y = margen_arriba + fila * ALTO_FILA + ALTO_FILA / 2
         centros.append([(x0 + j * PASO_CIRCULO, y) for j in range(opciones)])
     return {
         "columnas": columnas,
         "filas": filas,
-        "alto": MARGEN_ARRIBA + filas * ALTO_FILA + MARGEN_ABAJO,
+        "alto": margen_arriba + filas * ALTO_FILA + MARGEN_ABAJO,
         "ancho_columna": ancho_columna,
         "centros": centros,
+        "diseno": diseno,
     }
 
 
@@ -237,8 +259,38 @@ def _vista_de_control(gris: np.ndarray, centros: list, lectura: list[dict]) -> s
     return "data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode()
 
 
-def centros_version() -> list[tuple[float, float]]:
-    return [(VERSION_X + j * VERSION_PASO, VERSION_Y) for j in range(len(LETRAS_VERSION))]
+def centros_version(diseno: str = "actual") -> list[tuple[float, float]]:
+    x = DISENOS[diseno]["version_x"]
+    return [(x + j * VERSION_PASO, VERSION_Y) for j in range(len(LETRAS_VERSION))]
+
+
+def centros_numero() -> list[list[tuple[float, float]]]:
+    """5.13: [renglón de decenas, renglón de unidades], cada uno con los círculos 0 a 9."""
+    return [[(NUMERO_X + d * NUMERO_PASO, y) for d in range(10)] for y in NUMERO_Y]
+
+
+def _tiene_firma(binaria: np.ndarray) -> bool:
+    """¿La hoja enderezada tiene la barra de la disposición con número de lista?"""
+    x0, y0, x1, y1 = FIRMA
+    recorte = binaria[int((y0 + 1) * ESCALA):int((y1 - 1) * ESCALA), int((x0 + 0.5) * ESCALA):int((x1 - 0.5) * ESCALA)]
+    return recorte.size > 0 and float(recorte.mean()) / 255 >= 0.6
+
+
+def decidir_numero(decenas: list[float], unidades: list[float]) -> dict:
+    """
+    5.13: {numero (1 a 99) o None, estado}. Sin decenas rellenas se toman como 0 (el 7 se puede marcar
+    solo en las unidades). estado: 'ok', 'vacia' (no lo marcó), 'multiple' o 'dudosa'.
+    """
+    d, estado_d = decidir(decenas)
+    u, estado_u = decidir(unidades)
+    if "multiple" in (estado_d, estado_u):
+        return {"numero": None, "estado": "multiple"}
+    if estado_u == "vacia":
+        return {"numero": None, "estado": "vacia" if estado_d == "vacia" else "dudosa"}
+    numero = (d or 0) * 10 + u
+    if numero == 0:
+        return {"numero": None, "estado": "dudosa"}
+    return {"numero": numero, "estado": "ok" if estado_u == "ok" and estado_d in ("ok", "vacia") else "dudosa"}
 
 
 def leer_hoja(imagen_bytes: bytes, opciones_por_pregunta: list[int], con_vista: bool = True,
@@ -253,28 +305,46 @@ def leer_hoja(imagen_bytes: bytes, opciones_por_pregunta: list[int], con_vista: 
     obliga a usar una (el docente la corrige). Sin fila marcada (hojas de antes), la A.
     """
     versiones = versiones or {"A": opciones_por_pregunta}
-    geometria = disposicion(opciones_por_pregunta)
-    if geometria is None:
+    if disposicion(opciones_por_pregunta) is None:
         raise HojaIlegible("Este examen tiene demasiadas preguntas u opciones para calificarse con foto.")
     imagen = _abrir(imagen_bytes)
     gris = cv2.cvtColor(imagen, cv2.COLOR_BGR2GRAY)
-    destino = centros_de_marcas(geometria["alto"])
-    proporcion = (destino[1][0] - destino[0][0]) / (destino[3][1] - destino[0][1])
-    origen = buscar_marcas(_binarizar(gris), proporcion)
+    binaria_foto = _binarizar(gris)
 
-    transformacion = cv2.getPerspectiveTransform(origen, destino * ESCALA)
-    tamano = (int(ANCHO * ESCALA), int(geometria["alto"] * ESCALA))
-    enderezada = cv2.warpPerspective(gris, transformacion, tamano, flags=cv2.INTER_LINEAR, borderValue=255)
-    # Otsu sobre la hoja enderezada: tinta oscura contra papel; el gris claro de las letras queda como papel
-    _, binaria = cv2.threshold(cv2.GaussianBlur(enderezada, (3, 3), 0), 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    # 5.13: primero la disposición actual; si la hoja no tiene su firma, es una impresa antes (sin número de lista)
+    error = None
+    for diseno in DISENOS:
+        geometria = disposicion(opciones_por_pregunta, diseno)
+        destino = centros_de_marcas(geometria["alto"])
+        proporcion = (destino[1][0] - destino[0][0]) / (destino[3][1] - destino[0][1])
+        try:
+            origen = buscar_marcas(binaria_foto, proporcion)
+        except HojaIlegible as e:
+            error = error or e
+            continue
+        transformacion = cv2.getPerspectiveTransform(origen, destino * ESCALA)
+        tamano = (int(ANCHO * ESCALA), int(geometria["alto"] * ESCALA))
+        enderezada = cv2.warpPerspective(gris, transformacion, tamano, flags=cv2.INTER_LINEAR, borderValue=255)
+        # Otsu sobre la hoja enderezada: tinta oscura contra papel; el gris claro de las letras queda como papel
+        _, binaria = cv2.threshold(cv2.GaussianBlur(enderezada, (3, 3), 0), 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        if not DISENOS[diseno]["numero"] or _tiene_firma(binaria):
+            break
+    else:
+        raise error or HojaIlegible("No se reconoció la hoja de respuestas. Toma otra foto con las cuatro esquinas a la vista.")
+
+    # 5.13: el número de lista (solo en las hojas que lo tienen)
+    numero_lista = None
+    if DISENOS[diseno]["numero"]:
+        renglones = [[round(_relleno(binaria, x, y), 3) for x, y in circulos] for circulos in centros_numero()]
+        numero_lista = {**decidir_numero(*renglones), "rellenos": renglones}
 
     # 2.6: la versión (el número de preguntas es el mismo en todas: el recuadro mide lo mismo)
-    rellenos_version = [round(_relleno(binaria, x, y), 3) for x, y in centros_version()]
+    rellenos_version = [round(_relleno(binaria, x, y), 3) for x, y in centros_version(diseno)]
     indice_version, estado_version = decidir(rellenos_version)
     leida = LETRAS_VERSION[indice_version] if estado_version == "ok" else None
     elegida = version if version in versiones else leida if leida in versiones else "A"
     if elegida != "A" or "A" not in versiones:
-        geometria = disposicion(versiones[elegida])
+        geometria = disposicion(versiones[elegida], diseno)
         if geometria is None:
             raise HojaIlegible("Esta versión tiene demasiadas preguntas u opciones para calificarse con foto.")
 
@@ -285,7 +355,15 @@ def leer_hoja(imagen_bytes: bytes, opciones_por_pregunta: list[int], con_vista: 
         lectura.append({"indice": indice, "estado": estado, "rellenos": rellenos})
     vista = None
     if con_vista:
-        fila = {"indice": LETRAS_VERSION.index(elegida), "estado": "ok" if leida == elegida else "dudosa", "rellenos": rellenos_version}
-        vista = _vista_de_control(enderezada, geometria["centros"] + ([centros_version()] if len(versiones) > 1 else []),
-                                  lectura + ([fila] if len(versiones) > 1 else []))
-    return {"lectura": lectura, "vista": vista, "version": elegida, "version_leida": leida}
+        centros, leidos = list(geometria["centros"]), list(lectura)
+        if len(versiones) > 1:
+            centros.append(centros_version(diseno))
+            leidos.append({"indice": LETRAS_VERSION.index(elegida), "estado": "ok" if leida == elegida else "dudosa", "rellenos": rellenos_version})
+        if numero_lista is not None:
+            for circulos, renglon in zip(centros_numero(), numero_lista["rellenos"]):
+                indice, estado = decidir(renglon)
+                centros.append(circulos)
+                leidos.append({"indice": indice, "estado": estado, "rellenos": renglon})
+        vista = _vista_de_control(enderezada, centros, leidos)
+    return {"lectura": lectura, "vista": vista, "version": elegida, "version_leida": leida,
+            "numero_lista": numero_lista, "diseno": diseno}
