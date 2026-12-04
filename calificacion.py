@@ -63,9 +63,11 @@ def fraccion_de_acierto(pregunta: dict, valor, corta: dict | None = None) -> flo
     return 1.0 if es_correcta(pregunta, valor) else 0.0
 
 
-def calificar(preguntas: list, respuestas: dict, cortas: dict | None = None) -> dict:
+def calificar(preguntas: list, respuestas: dict, cortas: dict | None = None, presentadas: set[int] | None = None) -> dict:
     """
     Califica un intento.
+    5.7: `presentadas` = índices de las preguntas que recibió el alumno (examen impreso con una selección);
+    las demás no suman puntos posibles. None = todas. Las listas siguen teniendo una entrada por pregunta.
     `respuestas` es { "<índice de pregunta>": "<id de la opción elegida>" (o el texto escrito, en las cortas) }.
     `cortas` es { "<índice>": {"puntaje": 0|0.5|1, ...} } con la calificación de las respuestas cortas.
     En preguntas antiguas sin ids se compara el texto (ver identificadores.es_correcta).
@@ -77,11 +79,13 @@ def calificar(preguntas: list, respuestas: dict, cortas: dict | None = None) -> 
     justificaciones = []
     fuentes = []
     for indice, pregunta in enumerate(preguntas):
-        puntos = puntos_de_pregunta(pregunta)
-        total += puntos
         respuestas_correctas.append(pregunta.get("respuesta_correcta"))  # en las cortas, la respuesta modelo
         justificaciones.append(pregunta.get("justificacion_pedagogica") or "")
         fuentes.append(pregunta.get("fuente"))
+        if presentadas is not None and indice not in presentadas:
+            continue
+        puntos = puntos_de_pregunta(pregunta)
+        total += puntos
         obtenido += puntos * fraccion_de_acierto(pregunta, respuestas.get(str(indice)), cortas.get(str(indice)))
 
     obtenido = round(obtenido, 2)

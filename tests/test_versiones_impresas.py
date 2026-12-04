@@ -138,3 +138,80 @@ def test_la_fila_de_version_no_afecta_las_marcas():
                              versiones={"A": [4, 4, 4], "B": [4, 4, 4], "C": [4, 4, 4]})
     assert resultado["version"] == "C" and resultado["version_leida"] == "C"
     assert [r["indice"] for r in resultado["lectura"]] == [0, 2, 3]
+
+
+# ---------- 5.7: imprimir una selección de preguntas ----------
+
+def test_orden_parcial_no_agrega_las_demas_preguntas():
+    preguntas = normalizar_preguntas(PREGUNTAS)
+    ids = [p["id"] for p in preguntas]
+    parcial = {"preguntas": [2, 0], "opciones": {}, "ids": ids, "parcial": True}
+    assert versiones.normalizar_orden(parcial, preguntas) == {"preguntas": [2, 0], "opciones": {}, "parcial": True}
+    assert versiones.presentadas(parcial, preguntas) == {0, 2}
+    assert versiones.presentadas({"preguntas": [2, 0], "opciones": {}, "ids": ids}, preguntas) is None
+    assert versiones.normalizar_orden({"preguntas": [2, 0], "opciones": {}, "ids": ids}, preguntas)["preguntas"] == [2, 0, 1]
+    # Si el docente borra una pregunta elegida, la selección la pierde (no se cambia por otra)
+    assert versiones.presentadas(parcial, preguntas[1:]) == {1}
+
+
+def test_calificar_solo_las_preguntas_presentadas():
+    from calificacion import calificar
+    preguntas = normalizar_preguntas(PREGUNTAS)
+    respuestas = {"0": preguntas[0]["id_correcta"]}
+    assert calificar(preguntas, respuestas)["calificacion"] == round(10 / 3, 2)
+    resultado = calificar(preguntas, respuestas, presentadas={0, 2})
+    assert resultado["puntos_totales"] == 2 and resultado["puntos_obtenidos"] == 1 and resultado["calificacion"] == 5
+    assert len(resultado["respuestas_correctas"]) == 3  # las listas siguen siendo por pregunta
+
+
+def test_versiones_de_una_seleccion_barajan_solo_esas_preguntas():
+    preguntas = normalizar_preguntas(PREGUNTAS)
+    ordenes = versiones.generar_versiones_impresas(preguntas, 4, True, True, False, random.Random(3), seleccion=[2, 0])
+    for orden in ordenes.values():
+        assert sorted(orden["preguntas"]) == [0, 2] and orden["parcial"] is True
+        assert set(orden["opciones"]) <= {"0", "2"}
+        assert len(versiones.preguntas_en_orden(preguntas, orden, con_clave=True)) == 2
+
+
+def test_imprimir_leer_y_calificar_una_seleccion(cliente, clase_con_examen, db):
+    preparar(db, clase_con_examen, con_b=False)
+    docente = clase_con_examen["docente"]
+    url = ruta(clase_con_examen, "versiones-impresas")
+    ids = [p["id"] for p in db.get(Cuestionario, clase_con_examen["examen_id"]).preguntas_json]
+
+    # Solo "2 + 2" y "Capital de Francia", en ese orden, sin otras versiones
+    datos = cliente.put(url, headers=docente, json={"cantidad": 1, "seleccion": [ids[2], ids[0]]}).json()
+    assert [v["letra"] for v in datos["versiones"]] == ["A"]
+    assert [p["pregunta"] for p in datos["versiones"][0]["preguntas_json"]] == ["2 + 2", "Capital de Francia"]
+    assert datos["configuracion"]["seleccion"] == [ids[2], ids[0]]
+    assert cliente.get(ruta(clase_con_examen, "hojas/estudiantes"), headers=docente).json()["se_puede_leer"] is True
+
+    # La hoja impresa tiene 2 renglones: "a) 4" (correcta) y "a) Roma" (incorrecta)
+    hoja = dibujar_hoja([4, 3], {0: 0, 1: 0})
+    leida = cliente.post(ruta(clase_con_examen, "hojas/leer"), headers=docente,
+                         files={"foto": ("hoja.jpg", fotografiar(hoja, angulo=2), "image/jpeg")})
+    assert leida.status_code == 200, leida.text
+    assert [(r["indice_original"], r["opcion"]) for r in leida.json()["lectura"]] == [(2, "a) 4"), (0, "a) Roma")]
+
+    intento = cliente.post(ruta(clase_con_examen, "hojas/registrar"), headers=docente, json={
+        "estudiante_id": clase_con_examen["usuario_estudiante"]["id"], "version": "A",
+        "respuestas": {"0": 0, "1": 0}}).json()["intento"]
+    # La pregunta que no se imprimió no cuenta
+    assert intento["puntos_obtenidos"] == 1 and intento["puntos_totales"] == 2 and intento["calificacion"] == 5
+    assert intento["orden"] == {"preguntas": [2, 0], "opciones": {}, "parcial": True}
+
+    # Con versiones: la B baraja solo las elegidas
+    con_b = cliente.put(url, headers=docente, json={"cantidad": 2, "seleccion": [ids[2], ids[0]]}).json()
+    assert sorted(p["indice_original"] for p in con_b["versiones"][1]["preguntas_json"]) == [0, 2]
+
+    # Todas en el orden del examen = sin selección
+    assert cliente.put(url, headers=docente, json={"cantidad": 1, "seleccion": ids}).json()["configuracion"] is None
+
+
+def test_seleccion_invalida(cliente, clase_con_examen, db):
+    preparar(db, clase_con_examen, con_b=False)
+    docente = clase_con_examen["docente"]
+    url = ruta(clase_con_examen, "versiones-impresas")
+    ids = [p["id"] for p in db.get(Cuestionario, clase_con_examen["examen_id"]).preguntas_json]
+    for seleccion in ([], [ids[0], ids[0]], [ids[0], "pr_noexiste"]):
+        assert cliente.put(url, headers=docente, json={"cantidad": 1, "seleccion": seleccion}).status_code == 400

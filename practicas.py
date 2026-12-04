@@ -199,6 +199,9 @@ def crear_practica(intento_id: int, usuario: Usuario = Depends(usuario_actual), 
     # Los ids guardados, traducidos a los textos actuales (4.6): se comparan con respuesta_correcta
     respuestas, _ = respuestas_para_mostrar(preguntas, intento.respuestas, cortas=intento.respuestas_cortas)
     falladas = preguntas_falladas(preguntas, respuestas, cortas_actuales(preguntas, intento.respuestas_cortas))
+    presentadas = versiones.presentadas(intento.orden, preguntas)  # 5.7: las no impresas no son errores
+    if presentadas is not None:
+        falladas = [i for i in falladas if i in presentadas]
     if not falladas:
         raise HTTPException(status_code=400, detail="No fallaste ninguna pregunta en este intento: no hay nada que practicar.")
     if practicas_restantes(usuario.id, db) <= 0:

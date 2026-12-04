@@ -9,6 +9,9 @@ si el docente lo activa, preguntas equivalentes (al final del módulo).
 - Todo lo demás (calificación por id de opción, estadísticas, reportes, práctica) sigue usando el índice
   original: cada pregunta que recibe el estudiante lleva su `indice_original` y el navegador entrega con él.
 - Si el docente edita el examen después de iniciar, `normalizar_orden` descarta lo que ya no aplica.
+- 5.7: un orden con `parcial: true` es una selección (examen impreso con algunas preguntas): sus
+  `preguntas` son las únicas que recibió el alumno, y `normalizar_orden` no le agrega las demás.
+  `presentadas` da esos índices; la calificación y la práctica ignoran el resto.
 """
 import hashlib
 import json
@@ -62,16 +65,18 @@ def _reacomodar_por_ids(orden: dict, preguntas: list) -> dict:
 def normalizar_orden(orden: dict | None, preguntas: list) -> dict:
     """
     Un orden válido para las preguntas actuales: quita índices que ya no existen, agrega al final las
-    preguntas nuevas y usa el orden original de las opciones si su número cambió.
+    preguntas nuevas (salvo en una selección, 5.7) y usa el orden original de las opciones si su número cambió.
     """
     n = len(preguntas)
+    parcial = bool((orden or {}).get("parcial"))
     orden = _reacomodar_por_ids(orden or {}, preguntas)
     vistos, indices = set(), []
     for i in (orden or {}).get("preguntas") or []:
         if isinstance(i, int) and 0 <= i < n and i not in vistos:
             vistos.add(i)
             indices.append(i)
-    indices += [i for i in range(n) if i not in vistos]
+    if not parcial:
+        indices += [i for i in range(n) if i not in vistos]
     opciones = {}
     for clave, posiciones in ((orden or {}).get("opciones") or {}).items():
         if not str(clave).isdigit() or int(clave) >= n:
@@ -79,7 +84,17 @@ def normalizar_orden(orden: dict | None, preguntas: list) -> dict:
         total = len(preguntas[int(clave)].get("opciones") or [])
         if isinstance(posiciones, list) and sorted(posiciones) == list(range(total)):
             opciones[str(clave)] = posiciones
-    return {"preguntas": indices, "opciones": opciones}
+    resultado = {"preguntas": indices, "opciones": opciones}
+    if parcial:
+        resultado["parcial"] = True
+    return resultado
+
+
+def presentadas(orden: dict | None, preguntas: list) -> set[int] | None:
+    """5.7: índices actuales de las preguntas que recibió el alumno si fue una selección; None = todas."""
+    if not (orden or {}).get("parcial"):
+        return None
+    return set(normalizar_orden(orden, preguntas)["preguntas"])
 
 
 def preguntas_en_orden(preguntas: list, orden: dict | None, con_clave: bool = False) -> list:
@@ -206,19 +221,37 @@ def todas_las_variantes(preguntas: list) -> dict:
     return {p["id"]: variantes_validas(p)[0]["id"] for p in preguntas if p.get("id") and variantes_validas(p)}
 
 
+def orden_de_seleccion(preguntas: list, seleccion: list[int] | None) -> dict | None:
+    """5.7: la versión A de una selección (esas preguntas en ese orden, sin barajar). None = el examen completo."""
+    if seleccion is None:
+        return None
+    return {"preguntas": list(seleccion), "opciones": {}, "ids": [p.get("id") for p in preguntas], "parcial": True}
+
+
 def generar_versiones_impresas(preguntas: list, cantidad: int, barajar_preguntas: bool, barajar_opciones: bool,
-                               equivalentes: bool, rng: random.Random | None = None) -> dict:
+                               equivalentes: bool, rng: random.Random | None = None, seleccion: list[int] | None = None) -> dict:
     """
-    {letra: orden} de las versiones B, C, D... (A es el examen original). Con preguntas equivalentes, la B
-    lleva todas las equivalentes (la más distinta de la A) y las demás, una mezcla al azar.
+    {letra: orden} de las versiones B, C, D... (A es el examen original, o la selección). Con preguntas
+    equivalentes, la B lleva todas las equivalentes (la más distinta de la A) y las demás, una mezcla al azar.
+    5.7: con `seleccion` (índices originales en el orden impreso) cada versión baraja solo esas preguntas.
     """
     rng = rng or random.SystemRandom()
+    elegibles = list(seleccion) if seleccion is not None else list(range(len(preguntas)))
+    subconjunto = [preguntas[i] for i in elegibles]
+    ids = [p.get("id") for p in preguntas]
     ordenes = {}
     for n, letra in enumerate(LETRAS_IMPRESAS[1:cantidad]):
-        orden = generar_orden(preguntas, barajar_preguntas, barajar_opciones, rng)
-        elegidas = (todas_las_variantes(preguntas) if n == 0 else elegir_versiones(preguntas, rng)) if equivalentes else {}
+        # El orden se genera sobre las preguntas elegidas y se traduce a sus índices originales
+        propio = generar_orden(subconjunto, barajar_preguntas, barajar_opciones, rng)
+        orden = {
+            "preguntas": [elegibles[j] for j in propio["preguntas"]] if propio else list(elegibles),
+            "opciones": {str(elegibles[int(k)]): v for k, v in (propio or {}).get("opciones", {}).items()},
+            "ids": ids,
+        }
+        if seleccion is not None:
+            orden["parcial"] = True
+        elegidas = (todas_las_variantes(subconjunto) if n == 0 else elegir_versiones(subconjunto, rng)) if equivalentes else {}
         if elegidas:
-            orden = orden or {"preguntas": list(range(len(preguntas))), "opciones": {}, "ids": [p.get("id") for p in preguntas]}
             orden["versiones"] = elegidas
-        ordenes[letra] = orden or {"preguntas": list(range(len(preguntas))), "opciones": {}, "ids": [p.get("id") for p in preguntas]}
+        ordenes[letra] = orden
     return ordenes

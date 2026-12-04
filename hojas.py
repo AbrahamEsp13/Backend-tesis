@@ -65,7 +65,9 @@ def estudiantes(cuestionario_id: int, usuario: Usuario = Depends(docente_actual)
     return {
         "estudiantes": list(por_id.values()),
         "versiones": versiones_impresas.letras_de(cuestionario),  # 2.6
-        "se_puede_leer": disposicion(opciones_por_pregunta(cuestionario.preguntas_json or [])) is not None,
+        # 5.7: con la selección impresa, si la hay (la A)
+        "se_puede_leer": disposicion(opciones_por_pregunta(
+            versiones_impresas.preguntas_de_version(cuestionario, cuestionario.preguntas_json or [], "A"))) is not None,
     }
 
 
@@ -85,7 +87,7 @@ def leer(cuestionario_id: int, foto: UploadFile = File(...), version: str | None
     if version is not None and version not in por_version:
         raise HTTPException(status_code=400, detail=f"Este examen no tiene la versión {version}.")
     try:
-        resultado = leer_hoja(contenido, opciones_por_pregunta(preguntas),
+        resultado = leer_hoja(contenido, opciones_por_pregunta(por_version["A"]),
                               versiones={letra: opciones_por_pregunta(ps) for letra, ps in por_version.items()}, version=version)
     except HojaIlegible as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -139,8 +141,9 @@ def registrar(cuestionario_id: int, datos: Registro, usuario: Usuario = Depends(
                                            "estado": "docente", "pregunta_id": pregunta.get("id")}
         for posicion, pregunta in enumerate(impresas) if es_respuesta_corta(pregunta)
     }
+    presentadas = versiones.presentadas(orden, preguntas)  # 5.7: solo las impresas, si fue una selección
     preguntas = versiones.preguntas_efectivas(preguntas, orden)  # con sus preguntas equivalentes
-    resultado = calificar(preguntas, respuestas, cortas)
+    resultado = calificar(preguntas, respuestas, cortas, presentadas)
     intento = Intento(
         cuestionario_id=cuestionario.id,
         estudiante_id=estudiante.id,
