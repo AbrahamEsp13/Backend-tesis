@@ -418,6 +418,32 @@ def calificar_respuestas_cortas(items: list[dict]) -> dict[int, dict]:
     return resultado
 
 
+def conversar(instrucciones: str, mensajes: list[dict], max_caracteres: int = 1500) -> str:
+    """
+    6.1 Tutor: una respuesta en texto libre. `mensajes`: [{rol: "estudiante" | "tutor", texto}], el último
+    del estudiante. Sin "pensar" (más rápido y barato: es una explicación corta). Lanza RespuestaInvalida si
+    la IA no devolvió texto.
+    """
+    contenidos = [
+        types.Content(role="user" if m["rol"] == "estudiante" else "model", parts=[types.Part(text=m["texto"])])
+        for m in mensajes
+    ]
+    respuesta = _cliente.models.generate_content(
+        model=MODELO,
+        contents=contenidos,
+        config=types.GenerateContentConfig(
+            system_instruction=instrucciones,
+            temperature=0.4,
+            max_output_tokens=700,
+            thinking_config=types.ThinkingConfig(thinking_budget=0),
+        ),
+    )
+    texto = (respuesta.text or "").strip()
+    if not texto:
+        raise RespuestaInvalida("La IA no respondió. Intenta de nuevo.")
+    return texto[:max_caracteres]
+
+
 def generar_practica(contexto: str, num_preguntas: int, errores: list[dict], tipos=None) -> list[dict]:
     # Más temperatura que el examen: dos prácticas del mismo intento no deben salir iguales
     return _generar(construir_prompt_practica(contexto, num_preguntas, errores, tipos), num_preguntas, temperatura=0.6, tipos=tipos)

@@ -34,6 +34,7 @@ import reportes
 import valoraciones
 import resumen_docente
 import practicas
+import tutor
 import configuracion
 import regeneracion
 import formatos
@@ -134,6 +135,7 @@ app.include_router(reportes.router)
 app.include_router(valoraciones.router)
 app.include_router(resumen_docente.router)
 app.include_router(practicas.router)
+app.include_router(tutor.router)
 app.include_router(configuracion.router)
 app.include_router(regeneracion.router)
 app.include_router(formatos.router)
@@ -361,6 +363,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
                 db.query(Intento).filter(Intento.cuestionario_id.in_(ids)).delete(synchronize_session=False)
                 reportes.borrar_reportes(db, cuestionario_ids=ids)
                 practicas.borrar_practicas(db, cuestionario_ids=ids)
+                tutor.borrar_conversaciones(db, cuestionario_ids=ids)
                 configuracion.borrar_inicios(db, cuestionario_ids=ids)
                 clases.borrar_asignaciones_de_cuestionarios(ids, db)
                 comunidad.borrar_valoraciones(db, cuestionario_ids=ids)
@@ -373,6 +376,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
             db.query(Intento).filter(Intento.estudiante_id == usuario.id).delete(synchronize_session=False)
             reportes.borrar_reportes(db, estudiante_id=usuario.id)
             practicas.borrar_practicas(db, estudiante_id=usuario.id)
+            tutor.borrar_conversaciones(db, estudiante_id=usuario.id)
             configuracion.borrar_inicios(db, estudiante_id=usuario.id)
             clases.borrar_membresias_de_estudiante(usuario.id, db)
         recuperacion.borrar_restablecimientos(db, usuario.id)
@@ -443,6 +447,7 @@ def eliminar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docen
     db.query(Intento).filter(Intento.cuestionario_id == cuestionario.id).delete()
     reportes.borrar_reportes(db, cuestionario_ids=[cuestionario.id])
     practicas.borrar_practicas(db, cuestionario_ids=[cuestionario.id])
+    tutor.borrar_conversaciones(db, cuestionario_ids=[cuestionario.id])
     configuracion.borrar_inicios(db, cuestionario_ids=[cuestionario.id])
     clases.borrar_asignaciones_de_cuestionarios([cuestionario.id], db)
     comunidad.borrar_valoraciones(db, cuestionario_ids=[cuestionario.id])

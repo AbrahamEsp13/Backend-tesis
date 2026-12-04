@@ -161,6 +161,23 @@ class Practica(Base):
     fecha_terminada = Column(DateTime, nullable=True)
     respuestas_cortas = Column(JSON, nullable=True)     # 4.2: { "<índice>": {texto, puntaje, comentario, estado} }
 
+class ConversacionTutor(Base):
+    """
+    6.1 Tutor: chat corto del estudiante con la IA sobre una pregunta de un intento ya revisado.
+    Una conversación por pregunta del intento. Privada del estudiante (el docente no la ve). Ver tutor.py.
+    """
+    __tablename__ = "conversaciones_tutor"
+
+    id = Column(Integer, primary_key=True, index=True)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    intento_id = Column(Integer, index=True, nullable=False)
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    pregunta = Column(String, nullable=False)          # id estable de la pregunta (o "i<índice>" si no tiene)
+    mensajes = Column(JSON, nullable=False)            # [{rol: "estudiante" | "tutor", texto, fecha}]
+    fecha = Column(DateTime, default=ahora_utc)
+    fecha_actualizada = Column(DateTime, default=ahora_utc, index=True)
+
+
 class FormatoImpresion(Base):
     """Encabezado de hoja que el docente diseña para imprimir sus exámenes (4.5). Ver formatos.py."""
     __tablename__ = "formatos_impresion"
