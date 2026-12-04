@@ -6,7 +6,14 @@
 - clases: con número de estudiantes y exámenes, y el promedio de la clase
   (mejor intento de cada estudiante inscrito en cada examen asignado a la clase).
 - reportes: preguntas reportadas por los estudiantes, por examen.
+- 5.10, para las gráficas y el seguimiento:
+  - examenes: los publicados más recientes con entregas, con su promedio (mejor intento de cada
+    estudiante) y cuántos entregaron de los inscritos en sus clases.
+  - en_riesgo: estudiantes de sus clases con promedio reprobatorio o con dos o más exámenes
+    vencidos sin entregar (los peores primero); total_en_riesgo cuenta todos.
+  - proximos_vencimientos: publicados con fecha límite en los próximos días y cuántos faltan.
 """
+import datetime
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends
@@ -15,11 +22,16 @@ from sqlalchemy.orm import Session
 
 from auth import docente_actual
 import configuracion
-from database import Clase, ClaseCuestionario, ClaseEstudiante, Cuestionario, Intento, Reporte, Usuario, get_db
+from database import Clase, ClaseCuestionario, ClaseEstudiante, Cuestionario, Intento, Reporte, Usuario, ahora_utc, get_db
 
 router = APIRouter(tags=["inicio"])
 
 MAX_ENTREGAS = 8
+MAX_EXAMENES = 8
+MAX_EN_RIESGO = 8
+APROBATORIA = 6  # la misma frontera que el frontend (utils/estadisticas.js)
+VENCIDOS_EN_RIESGO = 2
+DIAS_VENCIMIENTO = 14
 
 
 def _nombre(cuestionario) -> str:
@@ -59,6 +71,85 @@ def _promedios_por_clase(clases: list, db: Session) -> dict[int, dict]:
             "promedio": round(sum(notas) / len(notas), 2) if notas else None,
         }
     return resultado
+
+
+def _seguimiento(cuestionarios: list, clases: list, db: Session) -> dict:
+    """Promedio por examen, estudiantes en riesgo y próximos vencimientos (5.10)."""
+    publicados = {c.id: c for c in cuestionarios if c.publicado}
+    vacio = {"examenes": [], "en_riesgo": [], "total_en_riesgo": 0, "proximos_vencimientos": []}
+    if not publicados:
+        return vacio
+    clase_por_id = {c.id: c for c in clases}
+    miembros = defaultdict(set)   # clase -> estudiantes
+    clases_de = defaultdict(set)  # estudiante -> clases
+    if clase_por_id:
+        for f in db.query(ClaseEstudiante.clase_id, ClaseEstudiante.estudiante_id).filter(ClaseEstudiante.clase_id.in_(list(clase_por_id))):
+            miembros[f.clase_id].add(f.estudiante_id)
+            clases_de[f.estudiante_id].add(f.clase_id)
+    esperados = defaultdict(set)  # examen -> estudiantes inscritos en sus clases
+    asignados_a = defaultdict(set)  # estudiante -> exámenes que le tocan
+    if clase_por_id:
+        for f in db.query(ClaseCuestionario.clase_id, ClaseCuestionario.cuestionario_id)                 .filter(ClaseCuestionario.clase_id.in_(list(clase_por_id)), ClaseCuestionario.cuestionario_id.in_(list(publicados))):
+            esperados[f.cuestionario_id] |= miembros[f.clase_id]
+            for estudiante in miembros[f.clase_id]:
+                asignados_a[estudiante].add(f.cuestionario_id)
+
+    mejores: dict[tuple[int, int], float] = {}  # (estudiante, examen) -> mejor calificación
+    for f in db.query(Intento.estudiante_id, Intento.cuestionario_id, func.max(Intento.calificacion).label("mejor"))             .filter(Intento.cuestionario_id.in_(list(publicados))).group_by(Intento.estudiante_id, Intento.cuestionario_id):
+        mejores[(f.estudiante_id, f.cuestionario_id)] = f.mejor
+    notas_de_examen = defaultdict(list)
+    notas_de_estudiante = defaultdict(list)
+    for (estudiante, examen), nota in mejores.items():
+        notas_de_examen[examen].append(nota)
+        notas_de_estudiante[estudiante].append(nota)
+
+    def entregaron(examen_id: int) -> int:
+        return sum(1 for e in esperados[examen_id] if (e, examen_id) in mejores)
+
+    examenes = [
+        {
+            "id": c.id, "nombre_examen": _nombre(c),
+            "promedio": round(sum(notas_de_examen[c.id]) / len(notas_de_examen[c.id]), 2),
+            "entregas": len(notas_de_examen[c.id]),
+            "entregaron": entregaron(c.id), "esperados": len(esperados[c.id]),
+        }
+        for c in publicados.values() if notas_de_examen[c.id]
+    ][:MAX_EXAMENES]  # cuestionarios viene del más reciente al más antiguo
+
+    ahora = ahora_utc()
+    riesgo = []
+    estudiantes = set(clases_de)
+    nombres = dict(db.query(Usuario.id, Usuario.nombre).filter(Usuario.id.in_(list(estudiantes)))) if estudiantes else {}
+    for estudiante in estudiantes:
+        propias = notas_de_estudiante[estudiante]
+        vencidos = [
+            x for x in asignados_a[estudiante]
+            if publicados[x].fecha_limite is not None and publicados[x].fecha_limite < ahora and (estudiante, x) not in mejores
+        ]
+        promedio = round(sum(propias) / len(propias), 2) if propias else None
+        if (promedio is not None and promedio < APROBATORIA) or len(vencidos) >= VENCIDOS_EN_RIESGO:
+            riesgo.append({
+                "estudiante_id": estudiante,
+                "nombre": nombres.get(estudiante) or "Estudiante",
+                "clases": sorted(clase_por_id[c].nombre for c in clases_de[estudiante]),
+                "promedio": promedio,
+                "calificados": len(propias),
+                "reprobados": sum(1 for n in propias if n < APROBATORIA),
+                "sin_entregar": len(vencidos),
+            })
+    riesgo.sort(key=lambda r: (r["promedio"] if r["promedio"] is not None else APROBATORIA, -r["sin_entregar"], r["nombre"]))
+
+    limite = ahora + datetime.timedelta(days=DIAS_VENCIMIENTO)
+    proximos = sorted(
+        (
+            {"id": c.id, "nombre_examen": _nombre(c), "fecha_limite": c.fecha_limite,
+             "entregaron": entregaron(c.id), "esperados": len(esperados[c.id])}
+            for c in publicados.values() if c.fecha_limite is not None and ahora <= c.fecha_limite <= limite
+        ),
+        key=lambda v: v["fecha_limite"],
+    )
+    return {"examenes": examenes, "en_riesgo": riesgo[:MAX_EN_RIESGO], "total_en_riesgo": len(riesgo),
+            "proximos_vencimientos": proximos}
 
 
 @router.get("/api/docente/resumen")
@@ -110,4 +201,5 @@ def resumen_docente(usuario: Usuario = Depends(docente_actual), db: Session = De
         "clases": [{"id": c.id, "nombre": c.nombre, "codigo": c.codigo, **datos_clases[c.id]} for c in clases],
         "reportes": reportes,
         "total_examenes": len(cuestionarios),
+        **_seguimiento(cuestionarios, clases, db),
     }
