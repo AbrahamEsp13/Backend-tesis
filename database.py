@@ -178,6 +178,25 @@ class ConversacionTutor(Base):
     fecha_actualizada = Column(DateTime, default=ahora_utc, index=True)
 
 
+class TarjetaRepaso(Base):
+    """
+    6.2 Repaso espaciado: una pregunta que el estudiante falló vuelve a los 1, 3 y 7 días. Una tarjeta por
+    estudiante y pregunta de un examen (aunque la haya fallado en varios intentos). Ver repaso.py.
+    """
+    __tablename__ = "tarjetas_repaso"
+
+    id = Column(Integer, primary_key=True, index=True)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    pregunta_id = Column(String, nullable=False)       # id estable de la pregunta (4.6)
+    intento_id = Column(Integer, nullable=False)       # el último intento en que la falló (de ahí su versión)
+    fecha_fallo = Column(DateTime, nullable=False)     # fecha de ese intento
+    etapa = Column(Integer, nullable=False, default=0)  # repasos acertados seguidos
+    proxima = Column(DateTime, nullable=False)         # cuándo vuelve (UTC sin zona)
+    fecha_dominada = Column(DateTime, nullable=True)   # la acertó en los tres repasos
+    fecha_repaso = Column(DateTime, nullable=True)     # último repaso
+
+
 class FormatoImpresion(Base):
     """Encabezado de hoja que el docente diseña para imprimir sus exámenes (4.5). Ver formatos.py."""
     __tablename__ = "formatos_impresion"
