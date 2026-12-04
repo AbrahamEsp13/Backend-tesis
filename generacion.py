@@ -62,6 +62,18 @@ class PreguntaIA(BaseModel):
     cita: str
 
 
+class TemaGuiaIA(BaseModel):
+    titulo: str
+    resumen: str
+    ideas_clave: list[str]
+    fragmentos: list[int]
+
+
+class GuiaIA(BaseModel):
+    introduccion: str
+    temas: list[TemaGuiaIA]
+
+
 class RespuestaInvalida(ValueError):
     """El modelo no devolvió ninguna pregunta utilizable."""
 
@@ -416,6 +428,26 @@ def calificar_respuestas_cortas(items: list[dict]) -> dict[int, dict]:
                 "comentario": str(item.get("comentario") or "").strip()[:600],
             }
     return resultado
+
+
+def generar_guia(prompt: str) -> dict:
+    """6.3 Guía de estudio: la salida cruda del modelo ({introduccion, temas}); la valida guia.py."""
+    respuesta = _cliente.models.generate_content(
+        model=MODELO,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=GuiaIA,
+            temperature=0.3,
+        ),
+    )
+    try:
+        datos = json.loads(respuesta.text)
+    except (TypeError, ValueError):
+        raise RespuestaInvalida("La IA devolvió la guía con un formato inválido. Intenta de nuevo.")
+    if not isinstance(datos, dict):
+        raise RespuestaInvalida("La IA devolvió la guía con un formato inválido. Intenta de nuevo.")
+    return datos
 
 
 def conversar(instrucciones: str, mensajes: list[dict], max_caracteres: int = 1500) -> str:

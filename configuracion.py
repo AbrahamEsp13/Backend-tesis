@@ -56,6 +56,7 @@ class Configuracion(BaseModel):
     barajar_preguntas: bool = False
     barajar_opciones: bool = False
     preguntas_equivalentes: bool = False  # 2.6: original o versión equivalente al azar en cada pregunta
+    guia_estudio: bool = False            # 6.3: los estudiantes ven la guía de estudio
 
 
 def a_utc_sin_zona(fecha: datetime.datetime | None) -> datetime.datetime | None:
@@ -76,6 +77,7 @@ def configuracion_a_dict(cuestionario: Cuestionario) -> dict:
         "barajar_preguntas": bool(cuestionario.barajar_preguntas),
         "barajar_opciones": bool(cuestionario.barajar_opciones),
         "preguntas_equivalentes": bool(cuestionario.preguntas_equivalentes),
+        "guia_estudio": bool(cuestionario.guia_estudio),
     }
 
 
@@ -262,6 +264,7 @@ def configurar(cuestionario_id: int, datos: Configuracion, usuario: Usuario = De
     cuestionario.barajar_preguntas = datos.barajar_preguntas
     cuestionario.barajar_opciones = datos.barajar_opciones
     cuestionario.preguntas_equivalentes = datos.preguntas_equivalentes
+    cuestionario.guia_estudio = datos.guia_estudio
     db.commit()
     return {"configuracion": configuracion_a_dict(cuestionario)}
 

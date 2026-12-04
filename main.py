@@ -36,6 +36,7 @@ import resumen_docente
 import practicas
 import tutor
 import repaso
+import guia
 import configuracion
 import regeneracion
 import formatos
@@ -138,6 +139,7 @@ app.include_router(resumen_docente.router)
 app.include_router(practicas.router)
 app.include_router(tutor.router)
 app.include_router(repaso.router)
+app.include_router(guia.router)
 app.include_router(configuracion.router)
 app.include_router(regeneracion.router)
 app.include_router(formatos.router)

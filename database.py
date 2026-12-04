@@ -64,6 +64,9 @@ class Cuestionario(Base):
     fecha_compartido = Column(DateTime, nullable=True)    # la primera vez que se compartió
     veces_clonado = Column(Integer, nullable=True)        # clonaciones hechas por otros docentes
     clonado_de = Column(Integer, nullable=True)           # en una copia: id del examen original
+    # 6.3 Guía de estudio (guia.py): si los estudiantes la ven y la guía generada (con la firma de sus fragmentos)
+    guia_estudio = Column(Boolean, nullable=True)
+    guia_json = Column(JSON, nullable=True)
 
 class Usuario(Base):
     __tablename__ = "usuarios"
@@ -302,6 +305,8 @@ COLUMNAS_NUEVAS = {
         "fecha_compartido": "TIMESTAMP",
         "veces_clonado": "INTEGER",
         "clonado_de": "INTEGER",
+        "guia_estudio": "BOOLEAN",
+        "guia_json": "JSON",
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
     ClaseEstudiante.__tablename__: {"numero_lista": "INTEGER"},
