@@ -1,6 +1,6 @@
 import os
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, inspect, text, Column, Integer, String, JSON, DateTime, Boolean, Date, Float, UniqueConstraint
+from sqlalchemy import create_engine, inspect, text, Column, Integer, String, JSON, DateTime, Boolean, Date, Float, Text, UniqueConstraint
 from sqlalchemy.orm import declarative_base, sessionmaker
 import datetime
 
@@ -198,6 +198,24 @@ class TarjetaRepaso(Base):
     proxima = Column(DateTime, nullable=False)         # cuándo vuelve (UTC sin zona)
     fecha_dominada = Column(DateTime, nullable=True)   # la acertó en los tres repasos
     fecha_repaso = Column(DateTime, nullable=True)     # último repaso
+
+
+class NotaPregunta(Base):
+    """
+    6.7 Nota personal del estudiante sobre una pregunta de un examen, para estudiar después. Una por estudiante
+    y pregunta (la misma en todos sus intentos). Privada: el docente no la ve. Ver notas.py.
+    """
+    __tablename__ = "notas_preguntas"
+
+    id = Column(Integer, primary_key=True, index=True)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    pregunta_id = Column(String, nullable=False)       # id estable de la pregunta (4.6)
+    texto = Column(Text, nullable=False)
+    fecha = Column(DateTime, default=ahora_utc)
+    fecha_actualizada = Column(DateTime, default=ahora_utc)
+
+    __table_args__ = (UniqueConstraint("estudiante_id", "cuestionario_id", "pregunta_id"),)
 
 
 class FormatoImpresion(Base):

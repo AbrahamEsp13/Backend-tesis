@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 import configuracion
+import notas
 import versiones
 from auth import usuario_actual
 from avisos_correo import zona_horaria
@@ -185,6 +186,7 @@ def tarjetas_de_hoy(usuario: Usuario = Depends(usuario_actual), db: Session = De
     pendientes = [t for t in _activas(usuario.id, ahora, db) if t.proxima <= ahora]
     cuestionarios = {c.id: c for c in db.query(Cuestionario).filter(Cuestionario.id.in_({t.cuestionario_id for t in pendientes}))} if pendientes else {}
     intentos = {i.id: i for i in db.query(Intento).filter(Intento.id.in_({t.intento_id for t in pendientes}))} if pendientes else {}
+    notas_por_examen = {c: notas.notas_de(usuario.id, c, db) for c in cuestionarios}  # 6.7: su nota, si escribió una
     resultado, huerfanas = [], []
     for tarjeta in pendientes:
         if len(resultado) >= MAX_POR_SESION:
@@ -202,6 +204,7 @@ def tarjetas_de_hoy(usuario: Usuario = Depends(usuario_actual), db: Session = De
             "examen": cuestionario.nombre_examen or cuestionario.nombre_documento,
             "materia": cuestionario.materia,
             "pregunta": {campo: pregunta[campo] for campo in CAMPOS_PREGUNTA if campo in pregunta},
+            "nota": nota.texto if (nota := notas_por_examen.get(cuestionario.id, {}).get(tarjeta.pregunta_id)) else None,
         })
     for tarjeta in huerfanas:
         db.delete(tarjeta)
