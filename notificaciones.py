@@ -9,6 +9,10 @@ Tipos:
 - 'entregas' (docente): entregas nuevas en uno de sus exámenes, en línea o automáticas (las hojas en
   papel no: las registra el mismo docente). Se agrupan: mientras la notificación del examen no se lea,
   cada entrega suma 1 a `cantidad` y la sube al principio con el nombre del último estudiante.
+- 'revision_pedida' (docente, 6.8): un estudiante pidió revisar la calificación de una pregunta. Se agrupan
+  como las entregas; se marcan leídas al abrir las solicitudes del examen.
+- 'revision_resuelta' (estudiante, 6.8): el docente aceptó o rechazó su solicitud (`referencia_id`). Se
+  muestra aunque el examen ya no esté en su clase (es sobre su intento) y se marca leída al ver la revisión.
 
 Se guardan solo los datos (tipo, examen, cantidad, quién); el nombre del examen y el texto se arman al
 leerlas, así un examen renombrado se ve con su nombre actual. Las de un examen que el estudiante ya no
@@ -31,7 +35,7 @@ from sqlalchemy.orm import Session
 import clases
 from auth import usuario_actual
 from database import (
-    ClaseCuestionario, ClaseEstudiante, Cuestionario, InicioIntento, Intento, Notificacion, Usuario,
+    ClaseCuestionario, ClaseEstudiante, Cuestionario, InicioIntento, Intento, Notificacion, SolicitudRevision, Usuario,
     ahora_utc, get_db,
 )
 
@@ -45,7 +49,8 @@ VENTANA_POR_VENCER = datetime.timedelta(hours=24)
 MAXIMO_LISTA = 30
 CONSERVAR_LEIDAS = datetime.timedelta(days=60)  # las leídas más antiguas se borran al consultar
 
-TIPOS_ESTUDIANTE = ("nuevo_examen", "por_vencer")
+TIPOS_ESTUDIANTE = ("nuevo_examen", "por_vencer")   # se marcan leídas al iniciar o entregar el examen
+TIPOS_DOCENTE = ("entregas", "revision_pedida")
 
 
 # ---------- Crear ----------
@@ -80,23 +85,29 @@ def examen_disponible(db: Session, cuestionario: Cuestionario) -> int:
     return len(nuevos)
 
 
-def entrega_nueva(db: Session, cuestionario: Cuestionario, estudiante_id: int):
-    """Suma la entrega a la notificación sin leer del docente (o crea una). No hace commit."""
+def entrega_nueva(db: Session, cuestionario: Cuestionario, estudiante_id: int, tipo: str = "entregas"):
+    """Suma la entrega (o la solicitud de revisión, 6.8) a la notificación sin leer del docente, o crea una. No hace commit."""
     ahora = ahora_utc()
     notificacion = db.query(Notificacion).filter(
         Notificacion.usuario_id == cuestionario.usuario_id,
         Notificacion.cuestionario_id == cuestionario.id,
-        Notificacion.tipo == "entregas",
+        Notificacion.tipo == tipo,
         Notificacion.leida == False,  # noqa: E712
     ).order_by(Notificacion.id.desc()).first()
     if notificacion is None:
-        db.add(Notificacion(usuario_id=cuestionario.usuario_id, tipo="entregas", cuestionario_id=cuestionario.id,
+        db.add(Notificacion(usuario_id=cuestionario.usuario_id, tipo=tipo, cuestionario_id=cuestionario.id,
                             cantidad=1, actor_id=estudiante_id, fecha=ahora))
         db.flush()  # la sesión no hace autoflush: la siguiente entrega del mismo lote debe encontrarla
     else:
         notificacion.cantidad = (notificacion.cantidad or 1) + 1
         notificacion.actor_id = estudiante_id
         notificacion.fecha = ahora
+
+
+def revision_resuelta(db: Session, solicitud: SolicitudRevision, docente_id: int):
+    """6.8: avisa al estudiante que el docente respondió su solicitud de revisión. No hace commit."""
+    db.add(Notificacion(usuario_id=solicitud.estudiante_id, tipo="revision_resuelta", cuestionario_id=solicitud.cuestionario_id,
+                        cantidad=1, actor_id=docente_id, referencia_id=solicitud.id, fecha=ahora_utc()))
 
 
 def generar_por_vencer(db: Session, estudiante_id: int, ahora: datetime.datetime) -> int:
@@ -162,11 +173,17 @@ def _vigentes(db: Session, usuario: Usuario, ahora: datetime.datetime) -> list[t
         .filter(Notificacion.usuario_id == usuario.id) \
         .order_by(Notificacion.fecha.desc(), Notificacion.id.desc()).all()
     if usuario.rol == "docente":
-        return [(n, c) for n, c in filas if n.tipo == "entregas" and c.usuario_id == usuario.id]
+        return [(n, c) for n, c in filas if n.tipo in TIPOS_DOCENTE and c.usuario_id == usuario.id]
 
     visibles = {c.id for c, _ in clases.cuestionarios_visibles(usuario.id, db)}
+    referencias = {n.referencia_id for n, _ in filas if n.tipo == "revision_resuelta" and n.referencia_id}
+    solicitudes = {s.id for s in db.query(SolicitudRevision.id).filter(SolicitudRevision.id.in_(referencias))} if referencias else set()
     resultado = []
     for notificacion, cuestionario in filas:
+        if notificacion.tipo == "revision_resuelta":
+            if notificacion.referencia_id in solicitudes:
+                resultado.append((notificacion, cuestionario))
+            continue
         if notificacion.tipo not in TIPOS_ESTUDIANTE or cuestionario.id not in visibles:
             continue
         if notificacion.tipo == "por_vencer" and (
@@ -178,7 +195,15 @@ def _vigentes(db: Session, usuario: Usuario, ahora: datetime.datetime) -> list[t
     return resultado
 
 
-def notificacion_a_dict(notificacion: Notificacion, cuestionario: Cuestionario, nombres: dict[int, str]) -> dict:
+def solicitudes_de(avisos: list[tuple[Notificacion, Cuestionario]], db: Session) -> dict[int, SolicitudRevision]:
+    """6.8: las solicitudes de revisión a las que se refieren los avisos (para su texto)."""
+    ids = {n.referencia_id for n, _ in avisos if n.referencia_id}
+    return {s.id: s for s in db.query(SolicitudRevision).filter(SolicitudRevision.id.in_(ids))} if ids else {}
+
+
+def notificacion_a_dict(notificacion: Notificacion, cuestionario: Cuestionario, nombres: dict[int, str],
+                        solicitudes: dict[int, SolicitudRevision] | None = None) -> dict:
+    solicitud = (solicitudes or {}).get(notificacion.referencia_id) if notificacion.referencia_id else None
     return {
         "id": notificacion.id,
         "tipo": notificacion.tipo,
@@ -190,6 +215,8 @@ def notificacion_a_dict(notificacion: Notificacion, cuestionario: Cuestionario, 
         "fecha_limite": cuestionario.fecha_limite if notificacion.tipo == "por_vencer" else None,
         "fecha": notificacion.fecha,
         "leida": bool(notificacion.leida),
+        # 6.8: el resultado de la solicitud de revisión y el intento al que lleva
+        "revision": {"estado": solicitud.estado, "intento_id": solicitud.intento_id} if solicitud else None,
     }
 
 
@@ -220,7 +247,7 @@ def listar(usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get
     actores = {n.actor_id for n, _ in mostradas if n.actor_id}
     nombres = {u.id: u.nombre for u in db.query(Usuario.id, Usuario.nombre).filter(Usuario.id.in_(actores))} if actores else {}
     return {
-        "data": [notificacion_a_dict(n, c, nombres) for n, c in mostradas],
+        "data": [notificacion_a_dict(n, c, nombres, solicitudes_de(mostradas, db)) for n, c in mostradas],
         "no_leidas": sum(1 for n, _ in vigentes if not n.leida),
     }
 

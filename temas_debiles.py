@@ -44,7 +44,7 @@ def estado_de_preguntas(preguntas_actuales: list, intentos: list[Intento]) -> di
         preguntas = versiones.preguntas_efectivas(preguntas_actuales, intento.orden)
         respuestas, _ = respuestas_para_mostrar(preguntas, intento.respuestas, cortas=intento.respuestas_cortas)
         cortas = cortas_actuales(preguntas, intento.respuestas_cortas)
-        falladas = set(preguntas_falladas(preguntas, respuestas, cortas))
+        falladas = set(preguntas_falladas(preguntas, respuestas, cortas, cortas_actuales(preguntas, intento.ajustes)))
         presentadas = versiones.presentadas(intento.orden, preguntas)
         for i, pregunta in enumerate(preguntas):
             if not pregunta.get("id") or (presentadas is not None and i not in presentadas):

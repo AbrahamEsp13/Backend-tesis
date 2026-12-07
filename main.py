@@ -39,6 +39,7 @@ import repaso
 import guia
 import temas_debiles
 import notas
+import revisiones
 import configuracion
 import regeneracion
 import formatos
@@ -144,6 +145,7 @@ app.include_router(repaso.router)
 app.include_router(guia.router)
 app.include_router(temas_debiles.router)
 app.include_router(notas.router)
+app.include_router(revisiones.router)
 app.include_router(configuracion.router)
 app.include_router(regeneracion.router)
 app.include_router(formatos.router)
@@ -374,6 +376,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
                 tutor.borrar_conversaciones(db, cuestionario_ids=ids)
                 repaso.borrar_tarjetas(db, cuestionario_ids=ids)
                 notas.borrar_notas(db, cuestionario_ids=ids)
+                revisiones.borrar_solicitudes(db, cuestionario_ids=ids)
                 configuracion.borrar_inicios(db, cuestionario_ids=ids)
                 clases.borrar_asignaciones_de_cuestionarios(ids, db)
                 comunidad.borrar_valoraciones(db, cuestionario_ids=ids)
@@ -389,6 +392,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
             tutor.borrar_conversaciones(db, estudiante_id=usuario.id)
             repaso.borrar_tarjetas(db, estudiante_id=usuario.id)
             notas.borrar_notas(db, estudiante_id=usuario.id)
+            revisiones.borrar_solicitudes(db, estudiante_id=usuario.id)
             configuracion.borrar_inicios(db, estudiante_id=usuario.id)
             clases.borrar_membresias_de_estudiante(usuario.id, db)
         recuperacion.borrar_restablecimientos(db, usuario.id)
@@ -462,6 +466,7 @@ def eliminar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docen
     tutor.borrar_conversaciones(db, cuestionario_ids=[cuestionario.id])
     repaso.borrar_tarjetas(db, cuestionario_ids=[cuestionario.id])
     notas.borrar_notas(db, cuestionario_ids=[cuestionario.id])
+    revisiones.borrar_solicitudes(db, cuestionario_ids=[cuestionario.id])
     configuracion.borrar_inicios(db, cuestionario_ids=[cuestionario.id])
     clases.borrar_asignaciones_de_cuestionarios([cuestionario.id], db)
     comunidad.borrar_valoraciones(db, cuestionario_ids=[cuestionario.id])
@@ -524,6 +529,7 @@ def intento_a_dict(intento: Intento, preguntas: list, con_correccion: bool = Tru
     """
     respuestas, seguridad = respuestas_para_mostrar(preguntas, intento.respuestas, intento.seguridad, intento.respuestas_cortas)
     cortas = identificadores.cortas_actuales(preguntas, intento.respuestas_cortas)
+    ajustes = identificadores.cortas_actuales(preguntas, intento.ajustes)  # 6.8: revisiones aceptadas
     return {
         "id": intento.id,
         "cuestionario_id": intento.cuestionario_id,
@@ -540,6 +546,8 @@ def intento_a_dict(intento: Intento, preguntas: list, con_correccion: bool = Tru
         "en_papel": bool(intento.en_papel),
         # 4.2: { "<índice>": {texto, puntaje, comentario, estado} } de las respuestas cortas
         "respuestas_cortas": cortas if con_correccion else respuestas_cortas.sin_correccion(cortas),
+        # 6.8: { "<índice>": {puntaje} } de las revisiones que aceptó el docente (las preguntas de opción)
+        "ajustes": {k: {"puntaje": v.get("puntaje")} for k, v in ajustes.items()} if con_correccion else {},
         # 2.6: orden en que vio preguntas y opciones (None = el original), ajustado a las preguntas actuales
         "orden": versiones.normalizar_orden(intento.orden, preguntas) if intento.orden else None,
     }
@@ -681,7 +689,7 @@ def listar_intentos(cuestionario_id: int, usuario: Usuario = Depends(docente_act
     cuestionario = cuestionario_propio(cuestionario_id, usuario, db)
     configuracion.entregar_vencidos(db, cuestionario_ids=[cuestionario.id])
     # 4.8: al ver los resultados, el aviso de entregas nuevas de este examen ya cumplió
-    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, ("entregas",))
+    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, ("entregas",))  # las de revisiones, al abrirlas (6.8)
     filas = db.query(Intento, Usuario.nombre, Usuario.correo) \
         .join(Usuario, Intento.estudiante_id == Usuario.id) \
         .filter(Intento.cuestionario_id == cuestionario.id) \

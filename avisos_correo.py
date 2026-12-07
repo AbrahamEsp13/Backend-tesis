@@ -69,6 +69,15 @@ def texto_aviso(aviso: dict, ahora: datetime.datetime) -> dict:
     if aviso["tipo"] == "por_vencer":
         return {"titulo": f"{examen} cierra pronto", "detalle": _cierre(aviso["fecha_limite"], ahora), "enlace": _url("/app/evaluaciones")}
     cantidad, estudiante = aviso["cantidad"], aviso["estudiante"]
+    if aviso["tipo"] == "revision_resuelta":  # 6.8
+        revision = aviso.get("revision") or {}
+        resultado = "aceptó" if revision.get("estado") == "aceptada" else "respondió"
+        enlace = _url(f"/app/mis-resultados/{revision['intento_id']}") if revision.get("intento_id") else _url("/app/mis-resultados")
+        return {"titulo": f"Tu docente {resultado} tu solicitud de revisión en {examen}", "detalle": "Revisa tu calificación y su respuesta.", "enlace": enlace}
+    if aviso["tipo"] == "revision_pedida":
+        quien = estudiante or "Un estudiante"
+        titulo = f"{quien} pidió revisar una calificación en {examen}" if cantidad == 1 else f"{cantidad} solicitudes de revisión en {examen}"
+        return {"titulo": titulo, "detalle": "Acéptala o recházala desde los resultados.", "enlace": _url(f"/app/resultados/{aviso['cuestionario_id']}?seccion=revisiones")}
     if not estudiante:
         titulo = f"Entrega nueva en {examen}" if cantidad == 1 else f"{cantidad} entregas nuevas en {examen}"
     elif cantidad == 1:
@@ -154,7 +163,8 @@ def enviar_pendientes(db: Session, ahora: datetime.datetime) -> int:
             continue
         actores = {n.actor_id for n, _ in pendientes if n.actor_id}
         nombres = {u.id: u.nombre for u in db.query(Usuario.id, Usuario.nombre).filter(Usuario.id.in_(actores))} if actores else {}
-        avisos = [notificaciones.notificacion_a_dict(n, c, nombres) for n, c in pendientes]
+        solicitudes = notificaciones.solicitudes_de(pendientes, db)
+        avisos = [notificaciones.notificacion_a_dict(n, c, nombres, solicitudes) for n, c in pendientes]
         asunto, texto, cuerpo_html = armar_correo(usuario.nombre or "", avisos, ahora)
         correo.enviar(usuario.correo, asunto, texto, cuerpo_html)  # un fallo se registra y no se reintenta
         enviados += 1

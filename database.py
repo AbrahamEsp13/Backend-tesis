@@ -110,6 +110,7 @@ class Intento(Base):
     en_papel = Column(Boolean, nullable=True)             # hoja de respuestas impresa, calificada con foto (4.10)
     orden = Column(JSON, nullable=True)                   # orden en que vio preguntas y opciones (2.6, versiones.py)
     respuestas_cortas = Column(JSON, nullable=True)       # 4.2: calificación de las respuestas cortas (respuestas_cortas.py)
+    ajustes = Column(JSON, nullable=True)                 # 6.8: { "<índice>": {puntaje, pregunta_id, solicitud_id} } que aceptó el docente
 
 class InicioIntento(Base):
     """
@@ -218,6 +219,32 @@ class NotaPregunta(Base):
     __table_args__ = (UniqueConstraint("estudiante_id", "cuestionario_id", "pregunta_id"),)
 
 
+class SolicitudRevision(Base):
+    """
+    6.8 El estudiante pide al docente que revise la calificación de una pregunta de su intento y explica por
+    qué su respuesta es válida. Una por intento y pregunta. El docente la acepta (ajusta el puntaje) o la
+    rechaza. Ver revisiones.py.
+    """
+    __tablename__ = "solicitudes_revision"
+
+    id = Column(Integer, primary_key=True, index=True)
+    intento_id = Column(Integer, index=True, nullable=False)
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    pregunta_id = Column(String, nullable=False)          # id estable de la pregunta (4.6)
+    argumento = Column(Text, nullable=False)
+    estado = Column(String, nullable=False, default="pendiente")  # 'pendiente' | 'aceptada' | 'rechazada'
+    puntaje_anterior = Column(Float, nullable=True)       # fracción de 0 a 1 al pedirla
+    puntaje_nuevo = Column(Float, nullable=True)          # la que dio el docente al aceptarla
+    calificacion_anterior = Column(Float, nullable=True)  # del intento, antes y después de aceptarla
+    calificacion_nueva = Column(Float, nullable=True)
+    respuesta_docente = Column(Text, nullable=True)
+    fecha = Column(DateTime, default=ahora_utc, nullable=False)
+    fecha_resuelta = Column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("intento_id", "pregunta_id"),)
+
+
 class FormatoImpresion(Base):
     """Encabezado de hoja que el docente diseña para imprimir sus exámenes (4.5). Ver formatos.py."""
     __tablename__ = "formatos_impresion"
@@ -267,6 +294,7 @@ class Notificacion(Base):
     leida = Column(Boolean, default=False, nullable=False)
     fecha = Column(DateTime, default=ahora_utc, nullable=False)    # la última vez que cambió
     correo_enviado = Column(DateTime, nullable=True)               # cuándo se mandó por correo (avisos_correo.py)
+    referencia_id = Column(Integer, nullable=True)                 # 6.8: la solicitud de revisión del aviso
 
 class Clase(Base):
     """Grupo de un docente. Los estudiantes se unen con el código de acceso."""
@@ -328,9 +356,9 @@ COLUMNAS_NUEVAS = {
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
     ClaseEstudiante.__tablename__: {"numero_lista": "INTEGER"},
-    Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP"},
+    Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP", "referencia_id": "INTEGER"},
     Practica.__tablename__: {"respuestas_cortas": "JSON"},
-    Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON"},
+    Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON", "ajustes": "JSON"},
     InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON"},
 }
 

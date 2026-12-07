@@ -80,7 +80,8 @@ def _preguntas_del_intento(cuestionario: Cuestionario, intento: Intento, db: Ses
 
 def _falladas(preguntas: list, intento: Intento) -> list[int]:
     respuestas, _ = respuestas_para_mostrar(preguntas, intento.respuestas, cortas=intento.respuestas_cortas)
-    falladas = preguntas_falladas(preguntas, respuestas, cortas_actuales(preguntas, intento.respuestas_cortas))
+    falladas = preguntas_falladas(preguntas, respuestas, cortas_actuales(preguntas, intento.respuestas_cortas),
+                                  cortas_actuales(preguntas, intento.ajustes))
     presentadas = versiones.presentadas(intento.orden, preguntas)  # 5.7: las no impresas no son errores
     return [i for i in falladas if presentadas is None or i in presentadas]
 
