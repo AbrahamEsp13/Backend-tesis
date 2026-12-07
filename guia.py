@@ -57,6 +57,11 @@ def firma(fragmentos: list[dict]) -> str:
     return hashlib.sha256("\n\n".join(f["texto"] for f in fragmentos).encode("utf-8")).hexdigest()
 
 
+def huella(texto: str) -> str:
+    """Identifica un fragmento por su texto (6.4: así se sabe a qué tema de la guía pertenece cada pregunta)."""
+    return hashlib.sha256(texto.strip().encode("utf-8")).hexdigest()[:16]
+
+
 def construir_prompt(nombre: str, materia: str | None, fragmentos: list[dict]) -> str:
     def encabezado(f):
         return f"[Fragmento {f['numero']}]" + (f" (página {f['pagina']})" if f["pagina"] is not None else "")
@@ -98,7 +103,8 @@ def validar_guia(datos: dict, fragmentos: list[dict]) -> dict:
         usados = [por_numero[n] for n in (tema.get("fragmentos") or []) if isinstance(n, int) and n in por_numero]
         paginas = sorted({p for f in usados for p in (f["pagina"], f["pagina_fin"] or f["pagina"]) if p is not None})
         temas.append({"titulo": titulo, "resumen": resumen, "ideas_clave": ideas,
-                      "paginas": [paginas[0], paginas[-1]] if paginas else None})
+                      "paginas": [paginas[0], paginas[-1]] if paginas else None,
+                      "huellas": [huella(f["texto"]) for f in usados]})
     if not temas:
         raise generacion.RespuestaInvalida("La IA no devolvió una guía utilizable. Intenta de nuevo.")
     return {"introduccion": _texto(datos.get("introduccion"), 600), "temas": temas}
@@ -146,7 +152,8 @@ def _respuesta(cuestionario: Cuestionario, guia: dict, es_docente: bool) -> dict
     respuesta = {
         "examen": {"id": cuestionario.id, "nombre_examen": cuestionario.nombre_examen or cuestionario.nombre_documento,
                    "materia": cuestionario.materia},
-        "guia": {"introduccion": guia.get("introduccion", ""), "temas": guia.get("temas", []), "fecha": guia.get("fecha")},
+        "guia": {"introduccion": guia.get("introduccion", ""), "fecha": guia.get("fecha"),
+                 "temas": [{k: v for k, v in t.items() if k != "huellas"} for t in guia.get("temas", [])]},
     }
     if es_docente:
         respuesta["activa"] = bool(cuestionario.guia_estudio)
