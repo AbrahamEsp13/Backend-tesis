@@ -33,6 +33,7 @@ import clases
 import ajustes
 import push
 import logros
+import documentos
 import posicion
 import limites
 import reportes
@@ -144,6 +145,7 @@ app.include_router(clases.router)
 app.include_router(ajustes.router)
 app.include_router(push.router)
 app.include_router(logros.router)
+app.include_router(documentos.router)
 app.include_router(reportes.router)
 app.include_router(valoraciones.router)
 app.include_router(resumen_docente.router)
@@ -213,18 +215,22 @@ def usuario_a_dict(usuario: Usuario) -> dict:
         "correo_notificaciones": usuario.correo_notificaciones is not False,  # 4.8 (None = sí)
     }
 
-MAX_TAMANO_PDF = 25 * 1024 * 1024  # 25 MB (el mismo límite que muestra el frontend)
 
 # Es "def" y no "async def": FastAPI lo ejecuta en un hilo aparte, así la lectura del PDF,
 # los embeddings y la llamada a Gemini (que tardan segundos) no bloquean al resto de usuarios.
-def dentro_del_rango(preguntas: list[dict], inicio: int, fin: int) -> list[dict]:
+def dentro_del_rango(preguntas: list[dict], inicio: int, fin: int, paginas: set[int] | None = None) -> list[dict]:
     """
     Documentos largos 1.3: descarta las preguntas cuya fuente cae fuera de las páginas elegidas.
     El contexto ya sale solo de ese rango; esto es una red de seguridad. Las preguntas sin fuente se quedan
     (no se sabe de dónde salieron, pero solo pudieron salir del contexto).
+    Con `paginas` (documento analizado: capítulos o rango) basta con que la fuente EMPIECE en una de ellas:
+    los fragmentos de todo el documento pueden terminar en la página siguiente.
     """
-    validas = [p for p in preguntas if "fuente" not in p
-               or inicio <= p["fuente"].get("pagina", inicio) and p["fuente"].get("pagina_fin", fin) <= fin]
+    if paginas is not None:
+        validas = [p for p in preguntas if "fuente" not in p or p["fuente"].get("pagina") in paginas]
+    else:
+        validas = [p for p in preguntas if "fuente" not in p
+                   or inicio <= p["fuente"].get("pagina", inicio) and p["fuente"].get("pagina_fin", fin) <= fin]
     if len(validas) < len(preguntas):
         print(f"AVISO rango: {len(preguntas) - len(validas)} preguntas descartadas por citar páginas fuera de {inicio} a {fin}")
     return validas
@@ -232,7 +238,11 @@ def dentro_del_rango(preguntas: list[dict], inicio: int, fin: int) -> list[dict]
 
 @app.post("/api/generar-cuestionario")
 def generar_cuestionario(
-    archivo: UploadFile = File(...),
+    # El PDF, o el id de un documento ya analizado (fase 3, POST /api/documentos): uno de los dos
+    archivo: UploadFile | None = File(None),
+    documento_id: str | None = Form(None, max_length=64),
+    # Fase 3: índices de capítulos del documento analizado, separados por comas
+    capitulos: str | None = Form(None, max_length=500),
     num_preguntas: int = Form(5, ge=1, le=15),
     nombre_examen: str = Form(...),
     materia: str = Form(...),
@@ -249,6 +259,12 @@ def generar_cuestionario(
 ):
     if pagina_inicio and pagina_fin and pagina_fin < pagina_inicio:
         raise HTTPException(status_code=422, detail="La página final debe ser igual o mayor que la inicial.")
+    if (archivo is None) == (not documento_id):
+        raise HTTPException(status_code=422, detail="Sube un PDF o elige un documento ya analizado (uno de los dos).")
+    if capitulos and not documento_id:
+        raise HTTPException(status_code=422, detail="Los capítulos solo se pueden elegir de un documento analizado.")
+    if capitulos and (pagina_inicio or pagina_fin):
+        raise HTTPException(status_code=422, detail="Elige capítulos o un rango de páginas, no ambos.")
 
     # --- 1. CRÉDITOS (regeneración perezosa y saldo) ---
     regenerar_creditos(usuario, db)
@@ -258,16 +274,20 @@ def generar_cuestionario(
             detail="Has agotado tus créditos de IA. Por favor, espera a la medianoche para que tu saldo se regenere automáticamente."
         )
 
-    # --- 2. VALIDACIÓN DEL ARCHIVO (en memoria, sin archivos temporales) ---
-    contenido = archivo.file.read(MAX_TAMANO_PDF + 1)
-    if len(contenido) > MAX_TAMANO_PDF:
-        raise HTTPException(status_code=413, detail="El PDF supera el límite de 25 MB.")
-    if not (archivo.filename or "").lower().endswith(".pdf") or not contenido.startswith(b"%PDF"):
-        raise HTTPException(status_code=400, detail="El archivo debe ser un PDF válido.")
-
-    # --- 3. RECUPERACIÓN (RAG por cobertura) ---
+    # --- 2 y 3. DOCUMENTO Y RECUPERACIÓN (fragmentos por cobertura o por tema) ---
+    paginas_elegidas, titulos_capitulos = None, []
     try:
-        recuperado = construir_contexto(contenido, pagina_inicio, pagina_fin, tema)
+        if documento_id:
+            documento = documentos.documento_de(db, documento_id, usuario)
+            nombre_documento = documento.nombre_archivo
+            paginas_elegidas, titulos_capitulos = documentos.paginas_de_seleccion(documento, capitulos, pagina_inicio, pagina_fin)
+            recuperado = documentos.contexto_de_documento(db, documento, paginas_elegidas, tema)
+        else:
+            contenido = documentos.leer_pdf_subido(archivo)  # en memoria, sin archivos temporales
+            nombre_documento = archivo.filename
+            recuperado = construir_contexto(contenido, pagina_inicio, pagina_fin, tema)
+    except HTTPException:
+        raise
     except (RangoInvalido, TemaNoEncontrado) as e:
         raise HTTPException(status_code=422, detail=str(e))
     except DocumentoSinTexto as e:
@@ -283,7 +303,7 @@ def generar_cuestionario(
         preguntas = generar_preguntas(recuperado["contexto"], num_preguntas, complejidad,
                                       tipos=tipos_validos(tipos.split(",")), tema=recuperado.get("tema"))
         preguntas = normalizar_preguntas(agregar_fuentes(preguntas, recuperado.get("fragmentos", [])))
-        preguntas = dentro_del_rango(preguntas, recuperado["pagina_inicio"], recuperado["pagina_fin"])
+        preguntas = dentro_del_rango(preguntas, recuperado["pagina_inicio"], recuperado["pagina_fin"], paginas_elegidas)
         if not preguntas:
             raise RespuestaInvalida("La IA no generó preguntas sobre las páginas elegidas. Intenta de nuevo.")
         print(f"INFO fuentes: {sum('fuente' in p for p in preguntas)} de {len(preguntas)} preguntas con cita al documento")
@@ -299,7 +319,7 @@ def generar_cuestionario(
         try:
             nuevo_registro = Cuestionario(
                 nombre_examen=nombre_examen,
-                nombre_documento=archivo.filename,
+                nombre_documento=nombre_documento,
                 materia=materia,
                 preguntas_json=preguntas,
                 usuario_id=usuario.id,
@@ -334,6 +354,7 @@ def generar_cuestionario(
         "pagina_fin": recuperado["pagina_fin"],
         "paginas_totales": recuperado["paginas_totales"],
         "tema": recuperado.get("tema"),
+        "capitulos": titulos_capitulos,
     }
 
 
@@ -441,6 +462,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
         recuperacion.borrar_restablecimientos(db, usuario.id)
         notificaciones.borrar_notificaciones(db, usuario_id=usuario.id)
         push.borrar_suscripciones(db, usuario.id)  # 6.11
+        documentos.borrar_de_usuario(db, usuario.id)  # documentos largos, fase 3
         db.delete(usuario)
         db.commit()
     except Exception as e:

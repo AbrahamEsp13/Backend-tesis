@@ -614,3 +614,56 @@ def generar_variantes(items: list[dict], originales: dict[int, dict]) -> dict[in
             if variante:
                 resultado[item["numero"]] = variante
     return resultado
+
+
+# ---------- Capítulos de un documento sin marcadores (documentos largos, fase 3) ----------
+
+class CapituloIA(BaseModel):
+    titulo: str
+    pagina: int
+
+
+def construir_prompt_capitulos(encabezados: list[str]) -> str:
+    """encabezados[i] = las primeras líneas de la página i+1."""
+    paginas = "\n".join(f"[Página {n}] {texto}" for n, texto in enumerate(encabezados, 1) if texto)
+    return f"""Abajo están las primeras líneas de cada página de un documento (libro, apuntes o manual).
+Identifica dónde EMPIEZA cada capítulo, unidad o tema principal: la página donde aparece su título como encabezado.
+
+- No cuentes el índice ni la tabla de contenido (ahí aparecen todos los títulos juntos): solo la página donde
+  empieza de verdad cada capítulo.
+- Ignora encabezados o pies que se repiten en muchas páginas (nombre del libro, del autor, número de página).
+- Incluye, si existen, la introducción y los anexos o la bibliografía como entradas propias.
+- "titulo": el título tal como aparece (puedes quitar el número de página o puntos suspensivos).
+- "pagina": el número N de [Página N].
+- Si el documento no está dividido en capítulos o temas, devuelve una lista vacía.
+
+{paginas}
+"""
+
+
+def detectar_capitulos(encabezados: list[str]) -> list[dict]:
+    """[{titulo, pagina}] según Gemini, ordenados y sin páginas inválidas ni repetidas."""
+    respuesta = _cliente.models.generate_content(
+        model=MODELO,
+        contents=construir_prompt_capitulos(encabezados),
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=list[CapituloIA],
+            temperature=0.0,
+        ),
+    )
+    try:
+        datos = json.loads(respuesta.text)
+    except (TypeError, ValueError):
+        return []
+    capitulos, vistas = [], set()
+    for item in datos if isinstance(datos, list) else []:
+        titulo = str(item.get("titulo") or "").strip()[:150] if isinstance(item, dict) else ""
+        try:
+            pagina = int(item.get("pagina"))
+        except (TypeError, ValueError):
+            continue
+        if titulo and 1 <= pagina <= len(encabezados) and pagina not in vistas:
+            vistas.add(pagina)
+            capitulos.append({"titulo": titulo, "pagina": pagina})
+    return sorted(capitulos, key=lambda c: c["pagina"])

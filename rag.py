@@ -235,22 +235,22 @@ def seleccionar_por_tema(puntaje: np.ndarray, embeddings: np.ndarray | None, k: 
     return sorted(incluidos)
 
 
-def indices_por_tema(tema: str, fragmentos: list[str], k: int = MAX_FRAGMENTOS) -> tuple[list[int], dict]:
+def indices_por_tema(tema: str, fragmentos: list[str], k: int = MAX_FRAGMENTOS, embeber_pool=None) -> tuple[list[int], dict]:
     """
     Los fragmentos sobre `tema` (índices ordenados) y datos para el registro. Lanza TemaNoEncontrado.
-    Si Gemini no responde, sigue solo con la coincidencia de palabras.
+    `embeber_pool(indices)` da los embeddings de esos fragmentos (normalizados); por omisión se piden a
+    Gemini (los documentos analizados pasan uno con caché). Si Gemini no responde, solo palabras.
     """
     from generacion import embeber  # aquí: generacion crea el cliente de Gemini al importarse
 
     lexico = puntaje_lexico(tema, fragmentos)
     pool = preseleccionar(lexico)
     try:
-        embeddings = embeber([fragmentos[i] for i in pool])
+        embeddings = embeber_pool(pool) if embeber_pool else embeber([fragmentos[i] for i in pool])
         similitud = embeddings @ embeber([tema], consulta=True)[0]
     except Exception as e:
         print(f"AVISO tema: sin embeddings de Gemini ({e}); se usa solo la coincidencia de palabras")
         embeddings = similitud = None
-
     lexico_pool = lexico[pool]
     if similitud is None:
         encontrado = lexico_pool.max() > 0
@@ -273,40 +273,66 @@ def pagina_de(posicion: int, inicios: list[int]) -> int:
     return max(1, bisect.bisect_right(inicios, posicion))
 
 
-def construir_contexto(contenido_pdf: bytes, pagina_inicio: int | None = None, pagina_fin: int | None = None,
-                       tema: str | None = None) -> dict:
-    """
-    Devuelve, para un PDF (o solo para sus páginas pagina_inicio..pagina_fin, si se indican):
-      - "contexto": los fragmentos elegidos, numerados como [Fragmento N], para el prompt;
-      - "fragmentos": [{"numero", "texto", "pagina", "pagina_fin"}] de esos mismos fragmentos
-        (con el número de página del PDF completo, aunque se haya elegido un rango);
-      - "fragmentos_totales" y "fragmentos_usados";
-      - "pagina_inicio", "pagina_fin" y "paginas_totales": el rango usado y las páginas del PDF;
-      - "tema": el tema usado (o None), con los fragmentos elegidos por relevancia en vez de por cobertura.
-    Lanza RangoInvalido si el rango no existe, DocumentoSinTexto si no hay texto que leer y
-    TemaNoEncontrado si el tema no aparece.
-    """
-    paginas, inicio, fin, total = extraer_rango(contenido_pdf, pagina_inicio, pagina_fin)
+def fragmentos_de_paginas(paginas: list[str], primera: int = 1) -> list[dict]:
+    """Fragmentos [{texto, pagina, pagina_fin}] del texto de `paginas`, la primera con el número `primera`."""
     texto, inicios = unir_paginas(paginas)
-    if len(texto.strip()) < 50:
-        if (inicio, fin) != (1, total):
-            raise DocumentoSinTexto(f"Las páginas {inicio} a {fin} no contienen texto que se pueda leer (¿son imágenes o un escaneo?).")
-        raise DocumentoSinTexto("El PDF no contiene texto que se pueda leer (¿es un escaneo o una imagen?).")
+    desplazamiento = primera - 1  # pagina_de cuenta desde la primera página recibida
+    return [
+        {"texto": fragmento, "pagina": pagina_de(desde, inicios) + desplazamiento,
+         "pagina_fin": pagina_de(hasta - 1, inicios) + desplazamiento}
+        for desde, hasta, fragmento in fragmentar_con_posiciones(texto)
+    ]
 
-    con_posiciones = fragmentar_con_posiciones(texto)
-    fragmentos = [fragmento for _, _, fragmento in con_posiciones]
+
+def seleccionar_contexto(fragmentos: list[dict], tema: str | None = None, embeber_pool=None) -> dict:
+    """
+    Elige los fragmentos para el prompt (por tema si hay, si no por cobertura) y arma el contexto:
+      - "contexto": los fragmentos elegidos, numerados como [Fragmento N];
+      - "fragmentos": [{"numero", "texto", "pagina", "pagina_fin"}] de esos mismos fragmentos;
+      - "fragmentos_totales", "fragmentos_usados" y "tema" (el usado, o None).
+    `embeber_pool(indices)`: embeddings de esos fragmentos (ver indices_por_tema).
+    """
+    textos = [f["texto"] for f in fragmentos]
     tema = limpiar_tema(tema) or None
     if tema:
-        indices, datos = indices_por_tema(tema, fragmentos)
+        indices, datos = indices_por_tema(tema, textos, embeber_pool=embeber_pool)
         print(f"INFO tema: {len(indices)} fragmentos sobre el tema (similitud máxima {datos['similitud_maxima']},"
               f" {datos['embebidos']} embebidos)")
     else:
-        indices = _indices_por_cobertura(fragmentos)
-    return _armar_contexto(fragmentos, con_posiciones, inicios, indices, inicio, fin, total, tema)
+        indices = _indices_por_cobertura(textos)
+    elegidos = [{"numero": n, "texto": fragmentos[i]["texto"], "pagina": fragmentos[i]["pagina"],
+                 "pagina_fin": fragmentos[i]["pagina_fin"]} for n, i in enumerate(indices, 1)]
+    return {
+        "contexto": "\n\n".join(f"[Fragmento {f['numero']}]\n{f['texto']}" for f in elegidos),
+        "fragmentos": elegidos,
+        "fragmentos_totales": len(fragmentos),
+        "fragmentos_usados": len(indices),
+        "tema": tema,
+    }
+
+
+def construir_contexto(contenido_pdf: bytes, pagina_inicio: int | None = None, pagina_fin: int | None = None,
+                       tema: str | None = None) -> dict:
+    """
+    El contexto (ver seleccionar_contexto) de un PDF recién subido, o solo de sus páginas
+    pagina_inicio..pagina_fin. Los fragmentos llevan el número de página del PDF completo. Agrega
+    "pagina_inicio", "pagina_fin" y "paginas_totales". Lanza RangoInvalido si el rango no existe,
+    DocumentoSinTexto si no hay texto que leer y TemaNoEncontrado si el tema no aparece.
+    """
+    paginas, inicio, fin, total = extraer_rango(contenido_pdf, pagina_inicio, pagina_fin)
+    if len("".join(paginas).strip()) < 50:
+        if (inicio, fin) != (1, total):
+            raise DocumentoSinTexto(f"Las páginas {inicio} a {fin} no contienen texto que se pueda leer (¿son imágenes o un escaneo?).")
+        raise DocumentoSinTexto("El PDF no contiene texto que se pueda leer (¿es un escaneo o una imagen?).")
+    resultado = seleccionar_contexto(fragmentos_de_paginas(paginas, inicio), tema)
+    resultado.update(pagina_inicio=inicio, pagina_fin=fin, paginas_totales=total)
+    return resultado
 
 
 def _indices_por_cobertura(fragmentos: list[str]) -> list[int]:
     """Sin tema: fragmentos que cubren todo el documento (embeddings locales de Chroma)."""
+    if len(fragmentos) <= MAX_FRAGMENTOS:
+        return list(range(len(fragmentos)))  # caben todos: no hace falta calcular nada
     nombre = f"doc_{uuid.uuid4().hex}"
     coleccion = _chroma.create_collection(name=nombre, metadata={"hnsw:space": "cosine"})
     try:
@@ -323,27 +349,3 @@ def _indices_por_cobertura(fragmentos: list[str]) -> list[int]:
         _chroma.delete_collection(nombre)
 
     return seleccionar_por_cobertura(embeddings, MAX_FRAGMENTOS)
-
-
-def _armar_contexto(fragmentos, con_posiciones, inicios, indices, inicio, fin, total, tema) -> dict:
-    desplazamiento = inicio - 1  # pagina_de cuenta desde la primera página extraída
-    elegidos = [
-        {
-            "numero": n,
-            "texto": fragmentos[i],
-            "pagina": pagina_de(con_posiciones[i][0], inicios) + desplazamiento,
-            "pagina_fin": pagina_de(con_posiciones[i][1] - 1, inicios) + desplazamiento,
-        }
-        for n, i in enumerate(indices, 1)
-    ]
-    contexto = "\n\n".join(f"[Fragmento {f['numero']}]\n{f['texto']}" for f in elegidos)
-    return {
-        "contexto": contexto,
-        "fragmentos": elegidos,
-        "fragmentos_totales": len(fragmentos),
-        "fragmentos_usados": len(indices),
-        "pagina_inicio": inicio,
-        "pagina_fin": fin,
-        "paginas_totales": total,
-        "tema": tema,
-    }

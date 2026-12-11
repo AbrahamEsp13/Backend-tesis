@@ -186,6 +186,8 @@ def procesar(db: Session | None = None) -> dict:
         resumen["push"] = push.enviar_pendientes(db, ahora)
         import limites  # los intentos que ya no cuentan para ningún límite
         limites.borrar_viejos(db, ahora)
+        import documentos  # los documentos analizados que ya caducaron (fase 3)
+        documentos.borrar_vencidos(db, ahora)
         if resumen["correos"]:
             print(f"INFO avisos por correo: {resumen['correos']} usuario(s)")
     except Exception as e:

@@ -83,6 +83,7 @@ El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 | `limites.py` | Límite de intentos: inicios de sesión fallidos, registros, recuperaciones y códigos de clase equivocados (429 con `Retry-After`; claves guardadas como hash). |
 | `auth.py` | Tokens JWT y dependencias `usuario_actual` / `docente_actual`. |
 | `database.py` | Modelos de SQLAlchemy y migración de columnas al arrancar. |
+| `documentos.py` | Documentos largos (fase 3): analizar el PDF una vez (páginas, capítulos de los marcadores o detectados por Gemini, fragmentos), guardarlo 24 horas y generar por capítulos, páginas o tema con los embeddings guardados. |
 | `rag.py` | Recuperación: extrae el texto del PDF, selecciona fragmentos por cobertura temática y registra sus páginas. |
 | `generacion.py` | Generación con Gemini (salida JSON con esquema), niveles de complejidad, validación de preguntas y cita al documento (`fuente`). |
 | `calificacion.py` | Calificación de intentos en el servidor y ocultamiento de la clave para estudiantes. |

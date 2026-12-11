@@ -1,6 +1,6 @@
 import os
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, inspect, text, Column, Integer, String, JSON, DateTime, Boolean, Date, Float, Text, UniqueConstraint, Index
+from sqlalchemy import create_engine, inspect, text, Column, Integer, String, JSON, DateTime, Boolean, Date, Float, Text, UniqueConstraint, Index, LargeBinary
 from sqlalchemy.orm import declarative_base, sessionmaker
 import datetime
 
@@ -201,6 +201,35 @@ class TarjetaRepaso(Base):
     proxima = Column(DateTime, nullable=False)         # cuándo vuelve (UTC sin zona)
     fecha_dominada = Column(DateTime, nullable=True)   # la acertó en los tres repasos
     fecha_repaso = Column(DateTime, nullable=True)     # último repaso
+
+
+class DocumentoAnalizado(Base):
+    """
+    Documentos largos, fase 3: un PDF ya leído (texto por fragmentos, páginas y capítulos), guardado unas
+    horas para generar varias veces sin volver a subirlo ni procesarlo. Ver documentos.py.
+    """
+    __tablename__ = "documentos_analizados"
+
+    id = Column(String, primary_key=True)                  # aleatorio: es lo que el frontend envía
+    usuario_id = Column(Integer, index=True, nullable=False)
+    hash_pdf = Column(String, index=True, nullable=False)  # sha256 del archivo: mismo PDF, mismo análisis
+    nombre_archivo = Column(String, nullable=False)
+    paginas_totales = Column(Integer, nullable=False)
+    paginas_sin_texto = Column(Integer, nullable=False, default=0)
+    capitulos = Column(JSON, nullable=False, default=list)  # [{titulo, nivel, pagina_inicio, pagina_fin}]
+    origen_capitulos = Column(String, nullable=False, default="ninguno")  # marcadores | ia | ninguno
+    fragmentos = Column(JSON, nullable=False, default=list)  # [{texto, pagina, pagina_fin}] de todo el PDF
+    creado = Column(DateTime, nullable=False)
+    expira = Column(DateTime, index=True, nullable=False)
+
+
+class EmbeddingFragmento(Base):
+    """Embedding de Gemini (float32) de un fragmento de un documento analizado: se calcula una sola vez."""
+    __tablename__ = "embeddings_fragmentos"
+
+    documento_id = Column(String, primary_key=True)
+    indice = Column(Integer, primary_key=True)
+    vector = Column(LargeBinary, nullable=False)
 
 
 class EventoLimite(Base):
