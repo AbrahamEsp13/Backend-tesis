@@ -33,6 +33,7 @@ import clases
 import ajustes
 import push
 import logros
+import posicion
 import reportes
 import valoraciones
 import resumen_docente
@@ -691,6 +692,8 @@ def revisar_intento(intento_id: int, usuario: Usuario = Depends(usuario_actual),
         "respuestas_visibles": visibles,
         # Preguntas de este examen que el estudiante del intento ya reportó
         "preguntas_reportadas": reportes.preguntas_reportadas(intento.estudiante_id, cuestionario.id, db),
+        # 6.13: su posición anónima en el grupo (solo el estudiante; None si el docente no la activó)
+        "posicion": None if es_docente else posicion.posicion(cuestionario, intento.estudiante_id, db, ahora_utc()),
     }
 
 @app.get("/api/cuestionarios/{cuestionario_id}/intentos")

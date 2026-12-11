@@ -66,6 +66,7 @@ class Cuestionario(Base):
     clonado_de = Column(Integer, nullable=True)           # en una copia: id del examen original
     # 6.3 Guía de estudio (guia.py): si los estudiantes la ven y la guía generada (con la firma de sus fragmentos)
     guia_estudio = Column(Boolean, nullable=True)
+    posicion_grupo = Column(Boolean, nullable=True)       # 6.13: el estudiante ve su posición anónima en el grupo
     guia_json = Column(JSON, nullable=True)
 
 class Usuario(Base):
@@ -394,6 +395,7 @@ COLUMNAS_NUEVAS = {
         "veces_clonado": "INTEGER",
         "clonado_de": "INTEGER",
         "guia_estudio": "BOOLEAN",
+        "posicion_grupo": "BOOLEAN",
         "guia_json": "JSON",
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
