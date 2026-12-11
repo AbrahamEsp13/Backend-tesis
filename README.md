@@ -52,6 +52,7 @@ Cubren autenticación, CORS, cuenta, clases, intentos y calificación, generaci�
 | `CRON_TOKEN` | No | Si el hosting duerme el servidor, un cron externo puede llamar `POST /api/notificaciones/procesar` con el encabezado `X-Cron-Token: <CRON_TOKEN>` (16 caracteres o más). Sin la variable, ese endpoint no existe. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | No | Avisos en el celular o la computadora aunque QuizAI no esté abierto (6.11). Se generan con `python generar_claves_push.py`. Sin ellas, la opción no aparece. Si se cambian, cada dispositivo debe volver a activar los avisos. |
 | `VAPID_CONTACTO` | No | Contacto que se envía a los servicios de avisos (`mailto:...` o `https:...`). Por omisión, la dirección del frontend si es https. |
+| `IP_CLIENTE` | No | Cómo se obtiene la IP del cliente para el límite de intentos. Por omisión, la última dirección de `X-Forwarded-For` (servidor detrás del proxy del hosting). Con `directo`, la de la conexión (servidor sin proxy). |
 
 El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 
@@ -79,6 +80,7 @@ El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 | `avisos_correo.py` | Avisos por correo: tarea periódica que manda las notificaciones sin leer (un correo por usuario). |
 | `banco.py` | Banco de preguntas: las preguntas de todos los exámenes del docente y crear uno nuevo con ellas. |
 | `valoraciones.py` | Calidad del generador: el docente valora cada pregunta generada; estadísticas por complejidad. |
+| `limites.py` | Límite de intentos: inicios de sesión fallidos, registros, recuperaciones y códigos de clase equivocados (429 con `Retry-After`; claves guardadas como hash). |
 | `auth.py` | Tokens JWT y dependencias `usuario_actual` / `docente_actual`. |
 | `database.py` | Modelos de SQLAlchemy y migración de columnas al arrancar. |
 | `rag.py` | Recuperación: extrae el texto del PDF, selecciona fragmentos por cobertura temática y registra sus páginas. |

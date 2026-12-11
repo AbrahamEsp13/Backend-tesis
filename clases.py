@@ -6,7 +6,7 @@ asignados a alguna de sus clases (ver `cuestionarios_visibles`).
 import secrets
 import unicodedata
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -336,13 +336,20 @@ def quitar_estudiante(clase_id: int, estudiante_id: int, usuario: Usuario = Depe
     return {"mensaje": "Estudiante quitado de la clase"}
 
 
-def _clase_por_codigo(codigo_escrito: str, usuario: Usuario, db: Session) -> Clase:
-    """Solo estudiantes; el código no distingue mayúsculas e ignora espacios y guiones."""
+def _clase_por_codigo(codigo_escrito: str, usuario: Usuario, request: Request, db: Session) -> Clase:
+    """
+    Solo estudiantes; el código no distingue mayúsculas e ignora espacios y guiones.
+    Los códigos equivocados cuentan para un límite (por usuario y por IP): así no se pueden probar al azar.
+    """
+    import limites
     if usuario.rol != "estudiante":
         raise HTTPException(status_code=403, detail="Solo los estudiantes pueden unirse a una clase.")
+    fallos = [(limites.CODIGO_USUARIO, str(usuario.id)), (limites.CODIGO_IP, limites.ip_cliente(request))]
+    limites.exigir(db, fallos)
     codigo = "".join(ch for ch in codigo_escrito.upper() if ch.isalnum())
     clase = db.query(Clase).filter(Clase.codigo == codigo).first() if codigo else None
     if clase is None:
+        limites.anotar(db, fallos)
         raise HTTPException(status_code=404, detail="No existe ninguna clase con ese código. Revísalo con tu docente.")
     return clase
 
@@ -354,9 +361,9 @@ def _inscrito(clase_id: int, estudiante_id: int, db: Session) -> bool:
 
 
 @router.get("/codigo/{codigo}")
-def clase_por_codigo(codigo: str, usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
+def clase_por_codigo(codigo: str, request: Request, usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
     """6.9 Estudiante: qué clase abre un código (el del QR) antes de confirmar que se une."""
-    clase = _clase_por_codigo(codigo[:20], usuario, db)
+    clase = _clase_por_codigo(codigo[:20], usuario, request, db)
     docente = db.get(Usuario, clase.docente_id)
     return {
         "clase": {
@@ -371,9 +378,9 @@ def clase_por_codigo(codigo: str, usuario: Usuario = Depends(usuario_actual), db
 
 
 @router.post("/unirse")
-def unirse_a_clase(datos: Unirse, usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
+def unirse_a_clase(datos: Unirse, request: Request, usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
     """Estudiante: se une a una clase con su código (escrito o del QR, 6.9)."""
-    clase = _clase_por_codigo(datos.codigo, usuario, db)
+    clase = _clase_por_codigo(datos.codigo, usuario, request, db)
     if _inscrito(clase.id, usuario.id, db):
         raise HTTPException(status_code=409, detail=f"Ya perteneces a la clase «{clase.nombre}».")
 

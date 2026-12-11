@@ -4,7 +4,7 @@ import sys
 import time
 import datetime
 from dotenv import load_dotenv
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Form
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 import bcrypt
 from typing import Literal
@@ -34,6 +34,7 @@ import ajustes
 import push
 import logros
 import posicion
+import limites
 import reportes
 import valoraciones
 import resumen_docente
@@ -740,7 +741,11 @@ def salud():
     return {"ok": True}
 
 @app.post("/api/auth/register")
-def registrar_usuario(datos: RegistroUsuario, db: Session = Depends(get_db)):
+def registrar_usuario(datos: RegistroUsuario, request: Request, db: Session = Depends(get_db)):
+    # Cada intento cuenta (también los rechazados: así no sirve para averiguar qué correos existen)
+    por_ip = [(limites.REGISTRO_IP, limites.ip_cliente(request))]
+    limites.exigir(db, por_ip)
+    limites.anotar(db, por_ip)
     nombre = datos.nombre.strip()
     correo = normalizar_correo(datos.correo)
     if not nombre:
@@ -765,15 +770,24 @@ def registrar_usuario(datos: RegistroUsuario, db: Session = Depends(get_db)):
     return {"mensaje": "Usuario registrado exitosamente", "rol": nuevo_usuario.rol}
 
 @app.post("/api/auth/login")
-def iniciar_sesion(datos: LoginUsuario, db: Session = Depends(get_db)):
-    usuario = buscar_por_correo(normalizar_correo(datos.correo), db)
+def iniciar_sesion(datos: LoginUsuario, request: Request, db: Session = Depends(get_db)):
+    correo = normalizar_correo(datos.correo)
+    ip = limites.ip_cliente(request)
+    # Límite de intentos fallidos: por cuenta en esta IP, por cuenta y por IP. Se revisa antes de
+    # comprobar la contraseña y vale igual para correos que no existen (no revela cuáles hay).
+    fallos = [(limites.LOGIN_CUENTA_IP, f"{correo}|{ip}"), (limites.LOGIN_CUENTA, correo), (limites.LOGIN_IP, ip)]
+    limites.exigir(db, fallos)
+    usuario = buscar_por_correo(correo, db)
     # Mismo mensaje (y un bcrypt de igual costo) exista o no el correo: así la respuesta
     # no revela qué correos están registrados.
     if usuario is None:
         bcrypt.checkpw(datos.password.encode('utf-8'), HASH_FICTICIO)
+        limites.anotar(db, fallos)
         raise HTTPException(status_code=401, detail=CREDENCIALES_INVALIDAS)
     if not verificar_password(datos.password, usuario):
+        limites.anotar(db, fallos)
         raise HTTPException(status_code=401, detail=CREDENCIALES_INVALIDAS)
+    limites.limpiar(db, limites.LOGIN_CUENTA_IP, f"{correo}|{ip}")
 
     regenerar_creditos(usuario, db)
     return {

@@ -1,6 +1,6 @@
 import os
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, inspect, text, Column, Integer, String, JSON, DateTime, Boolean, Date, Float, Text, UniqueConstraint
+from sqlalchemy import create_engine, inspect, text, Column, Integer, String, JSON, DateTime, Boolean, Date, Float, Text, UniqueConstraint, Index
 from sqlalchemy.orm import declarative_base, sessionmaker
 import datetime
 
@@ -201,6 +201,17 @@ class TarjetaRepaso(Base):
     proxima = Column(DateTime, nullable=False)         # cuándo vuelve (UTC sin zona)
     fecha_dominada = Column(DateTime, nullable=True)   # la acertó en los tres repasos
     fecha_repaso = Column(DateTime, nullable=True)     # último repaso
+
+
+class EventoLimite(Base):
+    """Un intento que cuenta para un límite (p. ej. un inicio de sesión fallido). Ver limites.py."""
+    __tablename__ = "eventos_limite"
+    __table_args__ = (Index("ix_eventos_limite_busqueda", "accion", "clave", "fecha"),)
+
+    id = Column(Integer, primary_key=True)
+    accion = Column(String, nullable=False)
+    clave = Column(String, nullable=False)     # hash de la cuenta, el usuario o la IP (nunca en claro)
+    fecha = Column(DateTime, nullable=False, index=True)
 
 
 class DiaRepaso(Base):
