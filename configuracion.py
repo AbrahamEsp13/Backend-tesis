@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+import ajustes
 import clases
 from auth import usuario_actual, docente_actual, cuestionario_propio
 from database import Cuestionario, InicioIntento, Intento, Usuario, ahora_utc, get_db
@@ -108,7 +109,9 @@ def fin_del_inicio(cuestionario: Cuestionario, inicio: InicioIntento) -> datetim
     """Hasta cuándo puede responder sin quedar fuera de tiempo (None = sin límite)."""
     limites = []
     if cuestionario.tiempo_limite:
-        limites.append(inicio.fecha_inicio + datetime.timedelta(minutes=cuestionario.tiempo_limite))
+        # 6.10: con el tiempo extra del estudiante, copiado en su inicio
+        minutos = cuestionario.tiempo_limite * (100 + (inicio.tiempo_extra or 0)) / 100
+        limites.append(inicio.fecha_inicio + datetime.timedelta(minutes=minutos))
     if cuestionario.fecha_limite:
         limites.append(cuestionario.fecha_limite)
     return min(limites) if limites else None
@@ -287,6 +290,7 @@ def iniciar(cuestionario_id: int, usuario: Usuario = Depends(usuario_actual), db
         cuestionario.preguntas_json = identificadores.normalizar_preguntas(cuestionario.preguntas_json)
         db.commit()
     ahora = ahora_utc()
+    mis_ajustes = ajustes.ajustes_de(cuestionario.usuario_id, usuario.id, db)  # 6.10
     inicio = inicio_en_curso(cuestionario, usuario.id, db, ahora)
     reanudado = inicio is not None
     if inicio is None:
@@ -298,7 +302,8 @@ def iniciar(cuestionario_id: int, usuario: Usuario = Depends(usuario_actual), db
         # 2.6: el orden de este intento (None si el examen no baraja)
         orden = versiones.generar_orden(cuestionario.preguntas_json or [], bool(cuestionario.barajar_preguntas),
                                         bool(cuestionario.barajar_opciones), equivalentes=bool(cuestionario.preguntas_equivalentes))
-        inicio = InicioIntento(cuestionario_id=cuestionario.id, estudiante_id=usuario.id, fecha_inicio=ahora, orden=orden)
+        inicio = InicioIntento(cuestionario_id=cuestionario.id, estudiante_id=usuario.id, fecha_inicio=ahora, orden=orden,
+                               tiempo_extra=mis_ajustes["tiempo_extra"] or None)  # 6.10
         db.add(inicio)
         db.commit()
         db.refresh(inicio)
@@ -313,6 +318,8 @@ def iniciar(cuestionario_id: int, usuario: Usuario = Depends(usuario_actual), db
         "segundos_transcurridos": int((ahora - inicio.fecha_inicio).total_seconds()),
         "segundos_restantes": segundos_restantes(cuestionario, inicio, ahora),
         "configuracion": configuracion_a_dict(cuestionario),
+        # 6.10: cómo debe ver el examen (el tiempo extra es el de este intento, ya incluido en segundos_restantes)
+        "ajustes": {**mis_ajustes, "tiempo_extra": inicio.tiempo_extra or 0},
         # Al retomar: lo que ya había respondido (índices originales)
         "borrador": borrador_a_dict(cuestionario, inicio) if reanudado else None,
         # El examen tal como lo verá en este intento: sin clave y, si se baraja, en su orden (2.6)
@@ -342,4 +349,5 @@ def guardar_borrador(inicio_id: int, datos: Borrador, usuario: Usuario = Depends
     inicio.borrador_seguridad = {k: v for k, v in datos.seguridad.items() if k in respuestas}
     inicio.fecha_borrador = ahora
     db.commit()
-    return {"fecha": inicio.fecha_borrador}
+    # 6.10: el tiempo que le queda según el servidor (sube si el docente le dio tiempo extra mientras responde)
+    return {"fecha": inicio.fecha_borrador, "segundos_restantes": segundos_restantes(cuestionario, inicio, ahora)}

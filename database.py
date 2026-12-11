@@ -129,6 +129,7 @@ class InicioIntento(Base):
     borrador_seguridad = Column(JSON, nullable=True)
     fecha_borrador = Column(DateTime, nullable=True)
     orden = Column(JSON, nullable=True)                   # orden de este intento (2.6); None = el original
+    tiempo_extra = Column(Integer, nullable=True)         # 6.10: % extra sobre el tiempo límite (ajuste del alumno)
 
 class Reporte(Base):
     """Un estudiante marca una pregunta como problemática (una vez por pregunta y examen)."""
@@ -200,6 +201,22 @@ class TarjetaRepaso(Base):
     fecha_dominada = Column(DateTime, nullable=True)   # la acertó en los tres repasos
     fecha_repaso = Column(DateTime, nullable=True)     # último repaso
 
+
+class AjusteEstudiante(Base):
+    """
+    6.10 Ajustes que un docente asigna a un estudiante: tiempo extra sobre el tiempo límite, letra grande
+    y lectura en voz alta. Valen en todos los exámenes de ese docente. Ver ajustes.py.
+    """
+    __tablename__ = "ajustes_estudiantes"
+    __table_args__ = (UniqueConstraint("docente_id", "estudiante_id"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    docente_id = Column(Integer, index=True, nullable=False)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    tiempo_extra = Column(Integer, nullable=False, default=0)       # % (0, 25, 50 o 100)
+    letra_grande = Column(Boolean, nullable=False, default=False)
+    lectura_voz = Column(Boolean, nullable=False, default=False)
+    fecha_actualizada = Column(DateTime, default=ahora_utc)
 
 class NotaPregunta(Base):
     """
@@ -359,7 +376,7 @@ COLUMNAS_NUEVAS = {
     Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP", "referencia_id": "INTEGER"},
     Practica.__tablename__: {"respuestas_cortas": "JSON"},
     Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON", "ajustes": "JSON"},
-    InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON"},
+    InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON", "tiempo_extra": "INTEGER"},
 }
 
 def agregar_columnas_faltantes(motor=engine):

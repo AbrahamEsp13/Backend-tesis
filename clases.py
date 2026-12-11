@@ -200,10 +200,13 @@ def detalle_clase(clase_id: int, usuario: Usuario = Depends(docente_actual), db:
         .join(ClaseCuestionario, ClaseCuestionario.cuestionario_id == Cuestionario.id) \
         .filter(ClaseCuestionario.clase_id == clase.id) \
         .order_by(ClaseCuestionario.fecha_asignacion.desc()).all()
+    import ajustes  # aquí: ajustes importa este módulo
+    ajustes_por_id = ajustes.ajustes_de_estudiantes(usuario.id, [e.id for e in estudiantes], db)  # 6.10
     return {
         "clase": clase_a_dict(clase, db),
         "estudiantes": [
-            {"id": e.id, "nombre": e.nombre, "correo": e.correo, "fecha_union": e.fecha_union, "numero_lista": e.numero_lista}
+            {"id": e.id, "nombre": e.nombre, "correo": e.correo, "fecha_union": e.fecha_union, "numero_lista": e.numero_lista,
+             "ajustes": ajustes_por_id[e.id]}
             for e in estudiantes
         ],
         "cuestionarios": [

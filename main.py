@@ -30,6 +30,7 @@ from identificadores import normalizar_preguntas, respuestas_a_ids, respuestas_p
 
 # --- CLASES (grupos) ---
 import clases
+import ajustes
 import reportes
 import valoraciones
 import resumen_docente
@@ -136,6 +137,7 @@ app.add_middleware(
 )
 
 app.include_router(clases.router)
+app.include_router(ajustes.router)
 app.include_router(reportes.router)
 app.include_router(valoraciones.router)
 app.include_router(resumen_docente.router)
@@ -383,6 +385,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
                 notificaciones.borrar_notificaciones(db, cuestionario_ids=ids)
                 db.query(Cuestionario).filter(Cuestionario.id.in_(ids)).delete(synchronize_session=False)
             clases.borrar_clases_de_docente(usuario.id, db)
+            ajustes.borrar_ajustes(db, docente_id=usuario.id)
             formatos.borrar_formatos(db, usuario.id)
             comunidad.borrar_valoraciones(db, docente_id=usuario.id)
         else:
@@ -395,6 +398,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
             revisiones.borrar_solicitudes(db, estudiante_id=usuario.id)
             configuracion.borrar_inicios(db, estudiante_id=usuario.id)
             clases.borrar_membresias_de_estudiante(usuario.id, db)
+            ajustes.borrar_ajustes(db, estudiante_id=usuario.id)
         recuperacion.borrar_restablecimientos(db, usuario.id)
         notificaciones.borrar_notificaciones(db, usuario_id=usuario.id)
         db.delete(usuario)
@@ -421,11 +425,15 @@ def obtener_historial(usuario: Usuario = Depends(usuario_actual), db: Session = 
             # El estudiante no recibe la clave ni la justificación: la corrección llega al entregar
             configuracion.entregar_vencidos(db, estudiante_id=usuario.id)
             ahora = ahora_utc()
+            visibles = clases.cuestionarios_visibles(usuario.id, db)
+            # 6.10: los ajustes que le asignó cada docente (p. ej. tiempo extra para mostrar su tiempo real)
+            mis_ajustes = {d: ajustes.ajustes_de(d, usuario.id, db) for d in {c.usuario_id for c, _ in visibles}}
             historial = [
                 {**cuestionario_para_estudiante(c), "clases": nombres_clases,
                  # Intentos, cierre y si puede iniciar (4.1)
-                 "mi_estado": configuracion.estado_estudiante(c, usuario.id, db, ahora)}
-                for c, nombres_clases in clases.cuestionarios_visibles(usuario.id, db)
+                 "mi_estado": configuracion.estado_estudiante(c, usuario.id, db, ahora),
+                 "mis_ajustes": mis_ajustes[c.usuario_id]}
+                for c, nombres_clases in visibles
             ]
         else:
             historial = db.query(Cuestionario).filter(Cuestionario.usuario_id == usuario.id).order_by(Cuestionario.id.desc()).all()
