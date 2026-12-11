@@ -62,7 +62,7 @@ import versiones_impresas
 from auth import crear_token, usuario_actual, docente_actual, exigir_mismo_usuario, cuestionario_propio
 
 # --- RAG: recuperación (rag.py) y generación (generacion.py) ---
-from rag import construir_contexto, DocumentoSinTexto
+from rag import construir_contexto, DocumentoSinTexto, RangoInvalido
 from generacion import generar_preguntas, agregar_fuentes, RespuestaInvalida, COMPLEJIDAD_PREDETERMINADA, tipos_validos
 
 Complejidad = Literal["basico", "equilibrado", "avanzado"]
@@ -217,6 +217,19 @@ MAX_TAMANO_PDF = 25 * 1024 * 1024  # 25 MB (el mismo límite que muestra el fron
 
 # Es "def" y no "async def": FastAPI lo ejecuta en un hilo aparte, así la lectura del PDF,
 # los embeddings y la llamada a Gemini (que tardan segundos) no bloquean al resto de usuarios.
+def dentro_del_rango(preguntas: list[dict], inicio: int, fin: int) -> list[dict]:
+    """
+    Documentos largos 1.3: descarta las preguntas cuya fuente cae fuera de las páginas elegidas.
+    El contexto ya sale solo de ese rango; esto es una red de seguridad. Las preguntas sin fuente se quedan
+    (no se sabe de dónde salieron, pero solo pudieron salir del contexto).
+    """
+    validas = [p for p in preguntas if "fuente" not in p
+               or inicio <= p["fuente"].get("pagina", inicio) and p["fuente"].get("pagina_fin", fin) <= fin]
+    if len(validas) < len(preguntas):
+        print(f"AVISO rango: {len(preguntas) - len(validas)} preguntas descartadas por citar páginas fuera de {inicio} a {fin}")
+    return validas
+
+
 @app.post("/api/generar-cuestionario")
 def generar_cuestionario(
     archivo: UploadFile = File(...),
@@ -226,9 +239,15 @@ def generar_cuestionario(
     complejidad: Complejidad = Form(COMPLEJIDAD_PREDETERMINADA),
     # 4.2: tipos de pregunta separados por comas: opcion_multiple, verdadero_falso, respuesta_corta
     tipos: str = Form("opcion_multiple"),
+    # Documentos largos (fase 1): solo estas páginas del PDF, ambas incluidas. Cualquiera puede faltar.
+    pagina_inicio: int | None = Form(None, ge=1, le=100000),
+    pagina_fin: int | None = Form(None, ge=1, le=100000),
     usuario: Usuario = Depends(docente_actual),
     db: Session = Depends(get_db)
 ):
+    if pagina_inicio and pagina_fin and pagina_fin < pagina_inicio:
+        raise HTTPException(status_code=422, detail="La página final debe ser igual o mayor que la inicial.")
+
     # --- 1. CRÉDITOS (regeneración perezosa y saldo) ---
     regenerar_creditos(usuario, db)
     if usuario.creditos_disponibles <= 0:
@@ -246,18 +265,24 @@ def generar_cuestionario(
 
     # --- 3. RECUPERACIÓN (RAG por cobertura) ---
     try:
-        recuperado = construir_contexto(contenido)
+        recuperado = construir_contexto(contenido, pagina_inicio, pagina_fin)
+    except RangoInvalido as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except DocumentoSinTexto as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         print(f"ERROR al leer el PDF: {e}")
         raise HTTPException(status_code=400, detail="No se pudo leer el PDF. Verifica que no esté dañado o protegido.")
-    print(f"INFO RAG: {recuperado['fragmentos_usados']} de {recuperado['fragmentos_totales']} fragmentos seleccionados por cobertura")
+    print(f"INFO RAG: {recuperado['fragmentos_usados']} de {recuperado['fragmentos_totales']} fragmentos seleccionados por cobertura "
+          f"(páginas {recuperado['pagina_inicio']} a {recuperado['pagina_fin']} de {recuperado['paginas_totales']})")
 
     # --- 4. GENERACIÓN (Gemini) Y VALIDACIÓN ---
     try:
         preguntas = generar_preguntas(recuperado["contexto"], num_preguntas, complejidad, tipos=tipos_validos(tipos.split(",")))
         preguntas = normalizar_preguntas(agregar_fuentes(preguntas, recuperado.get("fragmentos", [])))
+        preguntas = dentro_del_rango(preguntas, recuperado["pagina_inicio"], recuperado["pagina_fin"])
+        if not preguntas:
+            raise RespuestaInvalida("La IA no generó preguntas sobre las páginas elegidas. Intenta de nuevo.")
         print(f"INFO fuentes: {sum('fuente' in p for p in preguntas)} de {len(preguntas)} preguntas con cita al documento")
     except RespuestaInvalida as e:
         raise HTTPException(status_code=502, detail=str(e))
@@ -302,6 +327,9 @@ def generar_cuestionario(
         "preguntas_generadas": len(preguntas),
         "fragmentos_totales": recuperado["fragmentos_totales"],
         "fragmentos_usados": recuperado["fragmentos_usados"],
+        "pagina_inicio": recuperado["pagina_inicio"],
+        "pagina_fin": recuperado["pagina_fin"],
+        "paginas_totales": recuperado["paginas_totales"],
     }
 
 

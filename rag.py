@@ -35,6 +35,21 @@ class DocumentoSinTexto(ValueError):
     """El PDF no tiene texto extraíble (p. ej. un escaneo sin OCR)."""
 
 
+class RangoInvalido(ValueError):
+    """El rango de páginas pedido no existe en el PDF (el mensaje es para el docente)."""
+
+
+def validar_rango(total: int, inicio: int | None, fin: int | None) -> tuple[int, int]:
+    """El rango (inicio, fin), ambos incluidos y desde 1, completando el extremo que falte."""
+    inicio = inicio or 1
+    fin = fin or total
+    if inicio > total:
+        raise RangoInvalido(f"El PDF tiene {total} página{'s' if total != 1 else ''}: la página {inicio} no existe.")
+    if fin < inicio:
+        raise RangoInvalido("La página final debe ser igual o mayor que la inicial.")
+    return inicio, min(fin, total)
+
+
 def _normalizar(texto: str) -> str:
     # Los PDF suelen traer saltos y espacios de más
     return re.sub(r"[ \t]+", " ", re.sub(r"\n{3,}", "\n\n", texto)).strip()
@@ -44,6 +59,19 @@ def extraer_paginas(contenido_pdf: bytes) -> list[str]:
     """Texto normalizado de cada página (la página N está en la posición N-1)."""
     lector = PdfReader(io.BytesIO(contenido_pdf))
     return [_normalizar(pagina.extract_text() or "") for pagina in lector.pages]
+
+
+def extraer_rango(contenido_pdf: bytes, inicio: int | None = None, fin: int | None = None) -> tuple[list[str], int, int, int]:
+    """
+    Fase 1 de documentos largos: solo el texto de las páginas inicio..fin (incluidas, desde 1).
+    Devuelve (textos de esas páginas, inicio, fin, total de páginas del PDF). Solo se extrae el texto
+    de las páginas pedidas: con un libro de cientos de páginas es mucho más rápido.
+    """
+    lector = PdfReader(io.BytesIO(contenido_pdf))
+    total = len(lector.pages)
+    inicio, fin = validar_rango(total, inicio, fin)
+    textos = [_normalizar(lector.pages[i].extract_text() or "") for i in range(inicio - 1, fin)]
+    return textos, inicio, fin, total
 
 
 def unir_paginas(paginas: list[str]) -> tuple[str, list[int]]:
@@ -117,16 +145,23 @@ def pagina_de(posicion: int, inicios: list[int]) -> int:
     return max(1, bisect.bisect_right(inicios, posicion))
 
 
-def construir_contexto(contenido_pdf: bytes) -> dict:
+def construir_contexto(contenido_pdf: bytes, pagina_inicio: int | None = None, pagina_fin: int | None = None) -> dict:
     """
-    Devuelve, para un PDF:
+    Devuelve, para un PDF (o solo para sus páginas pagina_inicio..pagina_fin, si se indican):
       - "contexto": los fragmentos elegidos, numerados como [Fragmento N], para el prompt;
-      - "fragmentos": [{"numero", "texto", "pagina", "pagina_fin"}] de esos mismos fragmentos;
-      - "fragmentos_totales" y "fragmentos_usados".
+      - "fragmentos": [{"numero", "texto", "pagina", "pagina_fin"}] de esos mismos fragmentos
+        (con el número de página del PDF completo, aunque se haya elegido un rango);
+      - "fragmentos_totales" y "fragmentos_usados";
+      - "pagina_inicio", "pagina_fin" y "paginas_totales": el rango usado y las páginas del PDF.
+    Lanza RangoInvalido si el rango no existe y DocumentoSinTexto si no hay texto que leer.
     """
-    texto, inicios = unir_paginas(extraer_paginas(contenido_pdf))
+    paginas, inicio, fin, total = extraer_rango(contenido_pdf, pagina_inicio, pagina_fin)
+    texto, inicios = unir_paginas(paginas)
     if len(texto.strip()) < 50:
+        if (inicio, fin) != (1, total):
+            raise DocumentoSinTexto(f"Las páginas {inicio} a {fin} no contienen texto que se pueda leer (¿son imágenes o un escaneo?).")
         raise DocumentoSinTexto("El PDF no contiene texto que se pueda leer (¿es un escaneo o una imagen?).")
+    desplazamiento = inicio - 1  # pagina_de cuenta desde la primera página extraída
 
     con_posiciones = fragmentar_con_posiciones(texto)
     fragmentos = [fragmento for _, _, fragmento in con_posiciones]
@@ -150,8 +185,8 @@ def construir_contexto(contenido_pdf: bytes) -> dict:
         {
             "numero": n,
             "texto": fragmentos[i],
-            "pagina": pagina_de(con_posiciones[i][0], inicios),
-            "pagina_fin": pagina_de(con_posiciones[i][1] - 1, inicios),
+            "pagina": pagina_de(con_posiciones[i][0], inicios) + desplazamiento,
+            "pagina_fin": pagina_de(con_posiciones[i][1] - 1, inicios) + desplazamiento,
         }
         for n, i in enumerate(indices, 1)
     ]
@@ -161,4 +196,7 @@ def construir_contexto(contenido_pdf: bytes) -> dict:
         "fragmentos": elegidos,
         "fragmentos_totales": len(fragmentos),
         "fragmentos_usados": len(indices),
+        "pagina_inicio": inicio,
+        "pagina_fin": fin,
+        "paginas_totales": total,
     }

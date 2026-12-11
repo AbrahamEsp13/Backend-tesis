@@ -105,15 +105,17 @@ def clase_con_examen(cliente, registrar, crear_cuestionario):
 
 @pytest.fixture
 def ia_simulada(monkeypatch):
-    """Reemplaza el RAG y Gemini; registra la complejidad con la que se llamó la generación."""
+    """Reemplaza el RAG y Gemini. Registra el rango de páginas pedido ({"rango"}) y con qué se llamó la generación."""
     llamadas = []
     fragmentos = [
         {"numero": 1, "texto": "Introducción al curso.", "pagina": 1, "pagina_fin": 1},
         {"numero": 2, "texto": "Una clase define los atributos y métodos de sus objetos.", "pagina": 4, "pagina_fin": 5},
     ]
-    monkeypatch.setattr(main, "construir_contexto", lambda contenido: {
-        "contexto": "texto del pdf", "fragmentos": fragmentos, "fragmentos_totales": 3, "fragmentos_usados": 2,
-    })
+    def contexto(contenido, pagina_inicio=None, pagina_fin=None):
+        llamadas.append({"rango": (pagina_inicio, pagina_fin)})
+        return {"contexto": "texto del pdf", "fragmentos": fragmentos, "fragmentos_totales": 3, "fragmentos_usados": 2,
+                "pagina_inicio": pagina_inicio or 1, "pagina_fin": pagina_fin or 5, "paginas_totales": 5}
+    monkeypatch.setattr(main, "construir_contexto", contexto)
 
     def generar(contexto, num_preguntas, complejidad, tipos=None):
         llamadas.append({"num_preguntas": num_preguntas, "complejidad": complejidad, "tipos": tipos})
