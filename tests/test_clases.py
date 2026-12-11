@@ -191,3 +191,27 @@ def test_clases_del_cuestionario_solo_para_su_docente(cliente, registrar, clase_
     otro, _ = registrar("otro", "docente")
     assert cliente.get(f"/api/cuestionarios/{d['examen_id']}/clases", headers=otro).status_code == 403
     assert cliente.get(f"/api/cuestionarios/{d['examen_id']}/clases", headers=d["estudiante"]).status_code == 403
+
+
+def test_vista_previa_por_codigo(cliente, registrar):
+    """6.9: el enlace del QR muestra la clase antes de unirse."""
+    docente, datos_docente = registrar("docente", "docente")
+    estudiante, _ = registrar("ana")
+    clase = cliente.post("/api/clases", headers=docente, json={"nombre": "3A", "descripcion": "Química"}).json()["clase"]
+    codigo = clase["codigo"]
+
+    vista = cliente.get(f"/api/clases/codigo/{codigo.lower()}", headers=estudiante)
+    assert vista.status_code == 200
+    datos = vista.json()
+    assert datos["clase"]["nombre"] == "3A"
+    assert datos["clase"]["descripcion"] == "Química"
+    assert datos["clase"]["docente"] == datos_docente["nombre"]
+    assert datos["ya_inscrito"] is False
+
+    cliente.post("/api/clases/unirse", headers=estudiante, json={"codigo": codigo})
+    assert cliente.get(f"/api/clases/codigo/{codigo}", headers=estudiante).json()["ya_inscrito"] is True
+
+    assert cliente.get("/api/clases/codigo/ZZZZZZ", headers=estudiante).status_code == 404
+    assert cliente.get("/api/clases/codigo/---", headers=estudiante).status_code == 404
+    assert cliente.get(f"/api/clases/codigo/{codigo}", headers=docente).status_code == 403
+    assert cliente.get(f"/api/clases/codigo/{codigo}").status_code == 401

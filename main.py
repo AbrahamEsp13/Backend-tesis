@@ -30,6 +30,10 @@ from identificadores import normalizar_preguntas, respuestas_a_ids, respuestas_p
 
 # --- CLASES (grupos) ---
 import clases
+import ajustes
+import push
+import logros
+import posicion
 import reportes
 import valoraciones
 import resumen_docente
@@ -37,6 +41,9 @@ import practicas
 import tutor
 import repaso
 import guia
+import temas_debiles
+import notas
+import revisiones
 import configuracion
 import regeneracion
 import formatos
@@ -133,6 +140,9 @@ app.add_middleware(
 )
 
 app.include_router(clases.router)
+app.include_router(ajustes.router)
+app.include_router(push.router)
+app.include_router(logros.router)
 app.include_router(reportes.router)
 app.include_router(valoraciones.router)
 app.include_router(resumen_docente.router)
@@ -140,6 +150,9 @@ app.include_router(practicas.router)
 app.include_router(tutor.router)
 app.include_router(repaso.router)
 app.include_router(guia.router)
+app.include_router(temas_debiles.router)
+app.include_router(notas.router)
+app.include_router(revisiones.router)
 app.include_router(configuracion.router)
 app.include_router(regeneracion.router)
 app.include_router(formatos.router)
@@ -369,12 +382,15 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
                 practicas.borrar_practicas(db, cuestionario_ids=ids)
                 tutor.borrar_conversaciones(db, cuestionario_ids=ids)
                 repaso.borrar_tarjetas(db, cuestionario_ids=ids)
+                notas.borrar_notas(db, cuestionario_ids=ids)
+                revisiones.borrar_solicitudes(db, cuestionario_ids=ids)
                 configuracion.borrar_inicios(db, cuestionario_ids=ids)
                 clases.borrar_asignaciones_de_cuestionarios(ids, db)
                 comunidad.borrar_valoraciones(db, cuestionario_ids=ids)
                 notificaciones.borrar_notificaciones(db, cuestionario_ids=ids)
                 db.query(Cuestionario).filter(Cuestionario.id.in_(ids)).delete(synchronize_session=False)
             clases.borrar_clases_de_docente(usuario.id, db)
+            ajustes.borrar_ajustes(db, docente_id=usuario.id)
             formatos.borrar_formatos(db, usuario.id)
             comunidad.borrar_valoraciones(db, docente_id=usuario.id)
         else:
@@ -383,10 +399,15 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
             practicas.borrar_practicas(db, estudiante_id=usuario.id)
             tutor.borrar_conversaciones(db, estudiante_id=usuario.id)
             repaso.borrar_tarjetas(db, estudiante_id=usuario.id)
+            logros.borrar_dias(db, usuario.id)  # 6.12
+            notas.borrar_notas(db, estudiante_id=usuario.id)
+            revisiones.borrar_solicitudes(db, estudiante_id=usuario.id)
             configuracion.borrar_inicios(db, estudiante_id=usuario.id)
             clases.borrar_membresias_de_estudiante(usuario.id, db)
+            ajustes.borrar_ajustes(db, estudiante_id=usuario.id)
         recuperacion.borrar_restablecimientos(db, usuario.id)
         notificaciones.borrar_notificaciones(db, usuario_id=usuario.id)
+        push.borrar_suscripciones(db, usuario.id)  # 6.11
         db.delete(usuario)
         db.commit()
     except Exception as e:
@@ -411,11 +432,15 @@ def obtener_historial(usuario: Usuario = Depends(usuario_actual), db: Session = 
             # El estudiante no recibe la clave ni la justificación: la corrección llega al entregar
             configuracion.entregar_vencidos(db, estudiante_id=usuario.id)
             ahora = ahora_utc()
+            visibles = clases.cuestionarios_visibles(usuario.id, db)
+            # 6.10: los ajustes que le asignó cada docente (p. ej. tiempo extra para mostrar su tiempo real)
+            mis_ajustes = {d: ajustes.ajustes_de(d, usuario.id, db) for d in {c.usuario_id for c, _ in visibles}}
             historial = [
                 {**cuestionario_para_estudiante(c), "clases": nombres_clases,
                  # Intentos, cierre y si puede iniciar (4.1)
-                 "mi_estado": configuracion.estado_estudiante(c, usuario.id, db, ahora)}
-                for c, nombres_clases in clases.cuestionarios_visibles(usuario.id, db)
+                 "mi_estado": configuracion.estado_estudiante(c, usuario.id, db, ahora),
+                 "mis_ajustes": mis_ajustes[c.usuario_id]}
+                for c, nombres_clases in visibles
             ]
         else:
             historial = db.query(Cuestionario).filter(Cuestionario.usuario_id == usuario.id).order_by(Cuestionario.id.desc()).all()
@@ -455,6 +480,8 @@ def eliminar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docen
     practicas.borrar_practicas(db, cuestionario_ids=[cuestionario.id])
     tutor.borrar_conversaciones(db, cuestionario_ids=[cuestionario.id])
     repaso.borrar_tarjetas(db, cuestionario_ids=[cuestionario.id])
+    notas.borrar_notas(db, cuestionario_ids=[cuestionario.id])
+    revisiones.borrar_solicitudes(db, cuestionario_ids=[cuestionario.id])
     configuracion.borrar_inicios(db, cuestionario_ids=[cuestionario.id])
     clases.borrar_asignaciones_de_cuestionarios([cuestionario.id], db)
     comunidad.borrar_valoraciones(db, cuestionario_ids=[cuestionario.id])
@@ -517,6 +544,7 @@ def intento_a_dict(intento: Intento, preguntas: list, con_correccion: bool = Tru
     """
     respuestas, seguridad = respuestas_para_mostrar(preguntas, intento.respuestas, intento.seguridad, intento.respuestas_cortas)
     cortas = identificadores.cortas_actuales(preguntas, intento.respuestas_cortas)
+    ajustes = identificadores.cortas_actuales(preguntas, intento.ajustes)  # 6.8: revisiones aceptadas
     return {
         "id": intento.id,
         "cuestionario_id": intento.cuestionario_id,
@@ -533,6 +561,8 @@ def intento_a_dict(intento: Intento, preguntas: list, con_correccion: bool = Tru
         "en_papel": bool(intento.en_papel),
         # 4.2: { "<índice>": {texto, puntaje, comentario, estado} } de las respuestas cortas
         "respuestas_cortas": cortas if con_correccion else respuestas_cortas.sin_correccion(cortas),
+        # 6.8: { "<índice>": {puntaje} } de las revisiones que aceptó el docente (las preguntas de opción)
+        "ajustes": {k: {"puntaje": v.get("puntaje")} for k, v in ajustes.items()} if con_correccion else {},
         # 2.6: orden en que vio preguntas y opciones (None = el original), ajustado a las preguntas actuales
         "orden": versiones.normalizar_orden(intento.orden, preguntas) if intento.orden else None,
     }
@@ -662,6 +692,8 @@ def revisar_intento(intento_id: int, usuario: Usuario = Depends(usuario_actual),
         "respuestas_visibles": visibles,
         # Preguntas de este examen que el estudiante del intento ya reportó
         "preguntas_reportadas": reportes.preguntas_reportadas(intento.estudiante_id, cuestionario.id, db),
+        # 6.13: su posición anónima en el grupo (solo el estudiante; None si el docente no la activó)
+        "posicion": None if es_docente else posicion.posicion(cuestionario, intento.estudiante_id, db, ahora_utc()),
     }
 
 @app.get("/api/cuestionarios/{cuestionario_id}/intentos")
@@ -674,7 +706,7 @@ def listar_intentos(cuestionario_id: int, usuario: Usuario = Depends(docente_act
     cuestionario = cuestionario_propio(cuestionario_id, usuario, db)
     configuracion.entregar_vencidos(db, cuestionario_ids=[cuestionario.id])
     # 4.8: al ver los resultados, el aviso de entregas nuevas de este examen ya cumplió
-    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, ("entregas",))
+    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, ("entregas",))  # las de revisiones, al abrirlas (6.8)
     filas = db.query(Intento, Usuario.nombre, Usuario.correo) \
         .join(Usuario, Intento.estudiante_id == Usuario.id) \
         .filter(Intento.cuestionario_id == cuestionario.id) \

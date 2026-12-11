@@ -200,10 +200,13 @@ def detalle_clase(clase_id: int, usuario: Usuario = Depends(docente_actual), db:
         .join(ClaseCuestionario, ClaseCuestionario.cuestionario_id == Cuestionario.id) \
         .filter(ClaseCuestionario.clase_id == clase.id) \
         .order_by(ClaseCuestionario.fecha_asignacion.desc()).all()
+    import ajustes  # aquí: ajustes importa este módulo
+    ajustes_por_id = ajustes.ajustes_de_estudiantes(usuario.id, [e.id for e in estudiantes], db)  # 6.10
     return {
         "clase": clase_a_dict(clase, db),
         "estudiantes": [
-            {"id": e.id, "nombre": e.nombre, "correo": e.correo, "fecha_union": e.fecha_union, "numero_lista": e.numero_lista}
+            {"id": e.id, "nombre": e.nombre, "correo": e.correo, "fecha_union": e.fecha_union, "numero_lista": e.numero_lista,
+             "ajustes": ajustes_por_id[e.id]}
             for e in estudiantes
         ],
         "cuestionarios": [
@@ -333,20 +336,45 @@ def quitar_estudiante(clase_id: int, estudiante_id: int, usuario: Usuario = Depe
     return {"mensaje": "Estudiante quitado de la clase"}
 
 
-@router.post("/unirse")
-def unirse_a_clase(datos: Unirse, usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
-    """Estudiante: se une a una clase con su código (no distingue mayúsculas, ignora espacios y guiones)."""
+def _clase_por_codigo(codigo_escrito: str, usuario: Usuario, db: Session) -> Clase:
+    """Solo estudiantes; el código no distingue mayúsculas e ignora espacios y guiones."""
     if usuario.rol != "estudiante":
         raise HTTPException(status_code=403, detail="Solo los estudiantes pueden unirse a una clase.")
-    codigo = "".join(ch for ch in datos.codigo.upper() if ch.isalnum())
-    clase = db.query(Clase).filter(Clase.codigo == codigo).first()
+    codigo = "".join(ch for ch in codigo_escrito.upper() if ch.isalnum())
+    clase = db.query(Clase).filter(Clase.codigo == codigo).first() if codigo else None
     if clase is None:
         raise HTTPException(status_code=404, detail="No existe ninguna clase con ese código. Revísalo con tu docente.")
+    return clase
 
-    ya_inscrito = db.query(ClaseEstudiante.id).filter(
-        ClaseEstudiante.clase_id == clase.id, ClaseEstudiante.estudiante_id == usuario.id
-    ).first()
-    if ya_inscrito:
+
+def _inscrito(clase_id: int, estudiante_id: int, db: Session) -> bool:
+    return db.query(ClaseEstudiante.id).filter(
+        ClaseEstudiante.clase_id == clase_id, ClaseEstudiante.estudiante_id == estudiante_id
+    ).first() is not None
+
+
+@router.get("/codigo/{codigo}")
+def clase_por_codigo(codigo: str, usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
+    """6.9 Estudiante: qué clase abre un código (el del QR) antes de confirmar que se une."""
+    clase = _clase_por_codigo(codigo[:20], usuario, db)
+    docente = db.get(Usuario, clase.docente_id)
+    return {
+        "clase": {
+            "id": clase.id,
+            "nombre": clase.nombre,
+            "descripcion": clase.descripcion,
+            "docente": docente.nombre if docente else None,
+            "codigo": clase.codigo,
+        },
+        "ya_inscrito": _inscrito(clase.id, usuario.id, db),
+    }
+
+
+@router.post("/unirse")
+def unirse_a_clase(datos: Unirse, usuario: Usuario = Depends(usuario_actual), db: Session = Depends(get_db)):
+    """Estudiante: se une a una clase con su código (escrito o del QR, 6.9)."""
+    clase = _clase_por_codigo(datos.codigo, usuario, db)
+    if _inscrito(clase.id, usuario.id, db):
         raise HTTPException(status_code=409, detail=f"Ya perteneces a la clase «{clase.nombre}».")
 
     db.add(ClaseEstudiante(clase_id=clase.id, estudiante_id=usuario.id, numero_lista=siguiente_numero(clase.id, db)))
