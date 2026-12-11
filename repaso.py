@@ -225,8 +225,11 @@ def repasar(tarjeta_id: int, datos: ResultadoRepaso, usuario: Usuario = Depends(
     if tarjeta.fecha_dominada is not None or tarjeta.proxima > ahora:
         raise HTTPException(status_code=409, detail="Esta tarjeta todavía no toca repasarla.")
     aplicar_resultado(tarjeta, datos.resultado == "bien", ahora)
+    import logros  # aquí: logros importa este módulo
+    logros.registrar_dia(db, usuario.id, ahora)  # 6.12: cuenta para la racha
     db.commit()
     return {
+        "racha": logros.racha_de(usuario.id, db, ahora),
         "tarjeta": {"id": tarjeta.id, "etapa": tarjeta.etapa, "dominada": tarjeta.fecha_dominada is not None,
                     "proxima": None if tarjeta.fecha_dominada else tarjeta.proxima,
                     "dias": None if tarjeta.fecha_dominada else (dia_local(tarjeta.proxima) - dia_local(ahora)).days},

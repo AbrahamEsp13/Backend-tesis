@@ -202,6 +202,19 @@ class TarjetaRepaso(Base):
     fecha_repaso = Column(DateTime, nullable=True)     # último repaso
 
 
+class DiaRepaso(Base):
+    """
+    6.12 Un día (local, ZONA_HORARIA) en que el estudiante repasó tarjetas. Las tarjetas solo guardan su
+    último repaso: sin esto, la racha perdería los días anteriores. Ver logros.py.
+    """
+    __tablename__ = "dias_repaso"
+    __table_args__ = (UniqueConstraint("estudiante_id", "dia"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    dia = Column(Date, nullable=False)
+
+
 class AjusteEstudiante(Base):
     """
     6.10 Ajustes que un docente asigna a un estudiante: tiempo extra sobre el tiempo límite, letra grande
