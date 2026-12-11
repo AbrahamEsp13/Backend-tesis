@@ -31,6 +31,7 @@ from identificadores import normalizar_preguntas, respuestas_a_ids, respuestas_p
 # --- CLASES (grupos) ---
 import clases
 import ajustes
+import push
 import reportes
 import valoraciones
 import resumen_docente
@@ -138,6 +139,7 @@ app.add_middleware(
 
 app.include_router(clases.router)
 app.include_router(ajustes.router)
+app.include_router(push.router)
 app.include_router(reportes.router)
 app.include_router(valoraciones.router)
 app.include_router(resumen_docente.router)
@@ -401,6 +403,7 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
             ajustes.borrar_ajustes(db, estudiante_id=usuario.id)
         recuperacion.borrar_restablecimientos(db, usuario.id)
         notificaciones.borrar_notificaciones(db, usuario_id=usuario.id)
+        push.borrar_suscripciones(db, usuario.id)  # 6.11
         db.delete(usuario)
         db.commit()
     except Exception as e:

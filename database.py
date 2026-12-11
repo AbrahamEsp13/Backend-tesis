@@ -312,6 +312,18 @@ class Notificacion(Base):
     fecha = Column(DateTime, default=ahora_utc, nullable=False)    # la última vez que cambió
     correo_enviado = Column(DateTime, nullable=True)               # cuándo se mandó por correo (avisos_correo.py)
     referencia_id = Column(Integer, nullable=True)                 # 6.8: la solicitud de revisión del aviso
+    push_enviado = Column(DateTime, nullable=True)                 # 6.11: cuándo se mandó al celular (push.py)
+
+class SuscripcionPush(Base):
+    """6.11 Un navegador o celular que aceptó recibir avisos aunque QuizAI no esté abierto. Ver push.py."""
+    __tablename__ = "suscripciones_push"
+
+    id = Column(Integer, primary_key=True, index=True)
+    usuario_id = Column(Integer, index=True, nullable=False)
+    endpoint = Column(String, unique=True, nullable=False)        # dirección del servicio de avisos del navegador
+    p256dh = Column(String, nullable=False)                        # claves para cifrar el aviso
+    auth = Column(String, nullable=False)
+    fecha = Column(DateTime, default=ahora_utc)
 
 class Clase(Base):
     """Grupo de un docente. Los estudiantes se unen con el código de acceso."""
@@ -373,7 +385,7 @@ COLUMNAS_NUEVAS = {
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
     ClaseEstudiante.__tablename__: {"numero_lista": "INTEGER"},
-    Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP", "referencia_id": "INTEGER"},
+    Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP", "referencia_id": "INTEGER", "push_enviado": "TIMESTAMP"},
     Practica.__tablename__: {"respuestas_cortas": "JSON"},
     Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON", "ajustes": "JSON"},
     InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON", "tiempo_extra": "INTEGER"},

@@ -176,12 +176,14 @@ def procesar(db: Session | None = None) -> dict:
     import configuracion
     propia = db is None
     db = db or SessionLocal()
-    resumen = {"entregas_automaticas": 0, "por_vencer": 0, "correos": 0}
+    resumen = {"entregas_automaticas": 0, "por_vencer": 0, "correos": 0, "push": 0}
     try:
         resumen["entregas_automaticas"] = configuracion.entregar_vencidos(db)
         ahora = ahora_utc()
         resumen["por_vencer"] = generar_por_vencer_todos(db, ahora)
         resumen["correos"] = enviar_pendientes(db, ahora)
+        import push  # 6.11: los mismos avisos, al celular
+        resumen["push"] = push.enviar_pendientes(db, ahora)
         if resumen["correos"]:
             print(f"INFO avisos por correo: {resumen['correos']} usuario(s)")
     except Exception as e:

@@ -20,6 +20,7 @@ puede ver (oculto, quitado de su clase, salió de la clase) no se muestran, y la
 mostrarse cuando entrega o cuando el examen cierra.
 
 Por correo: avisos_correo.py manda las que siguen sin leer al rato (se desactiva en Configuración).
+Al celular (6.11): push.py las manda a los dispositivos que activaron los avisos.
 
 Se marcan leídas solas cuando ya cumplieron su función: las de entregas al abrir los resultados del
 examen, y las del estudiante al iniciar o entregar ese examen.
@@ -33,6 +34,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 import clases
+import push
 from auth import usuario_actual
 from database import (
     ClaseCuestionario, ClaseEstudiante, Cuestionario, InicioIntento, Intento, Notificacion, SolicitudRevision, Usuario,
@@ -82,6 +84,7 @@ def examen_disponible(db: Session, cuestionario: Cuestionario) -> int:
         db.add(Notificacion(usuario_id=estudiante_id, tipo="nuevo_examen", cuestionario_id=cuestionario.id))
     if nuevos:
         db.commit()
+        push.avisar_pronto()  # 6.11
     return len(nuevos)
 
 
@@ -102,12 +105,15 @@ def entrega_nueva(db: Session, cuestionario: Cuestionario, estudiante_id: int, t
         notificacion.cantidad = (notificacion.cantidad or 1) + 1
         notificacion.actor_id = estudiante_id
         notificacion.fecha = ahora
+        notificacion.push_enviado = None  # 6.11: se vuelve a mandar con la cuenta nueva (reemplaza el aviso)
+    push.avisar_pronto()
 
 
 def revision_resuelta(db: Session, solicitud: SolicitudRevision, docente_id: int):
     """6.8: avisa al estudiante que el docente respondió su solicitud de revisión. No hace commit."""
     db.add(Notificacion(usuario_id=solicitud.estudiante_id, tipo="revision_resuelta", cuestionario_id=solicitud.cuestionario_id,
                         cantidad=1, actor_id=docente_id, referencia_id=solicitud.id, fecha=ahora_utc()))
+    push.avisar_pronto()  # 6.11
 
 
 def generar_por_vencer(db: Session, estudiante_id: int, ahora: datetime.datetime) -> int:
@@ -131,6 +137,7 @@ def generar_por_vencer(db: Session, estudiante_id: int, ahora: datetime.datetime
             creadas += 1
     if creadas:
         db.commit()
+        push.avisar_pronto()  # 6.11
     return creadas
 
 

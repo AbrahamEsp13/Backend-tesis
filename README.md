@@ -50,6 +50,8 @@ Cubren autenticación, CORS, cuenta, clases, intentos y calificación, generaci�
 | `AVISOS_CORREO_MINUTOS` | No | Cada cuántos minutos se mandan los avisos por correo (por omisión 5; `0` desactiva la tarea). |
 | `ZONA_HORARIA` | No | Zona para las fechas de los correos (por omisión `America/Mexico_City`). |
 | `CRON_TOKEN` | No | Si el hosting duerme el servidor, un cron externo puede llamar `POST /api/notificaciones/procesar` con el encabezado `X-Cron-Token: <CRON_TOKEN>` (16 caracteres o más). Sin la variable, ese endpoint no existe. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | No | Avisos en el celular o la computadora aunque QuizAI no esté abierto (6.11). Se generan con `python generar_claves_push.py`. Sin ellas, la opción no aparece. Si se cambian, cada dispositivo debe volver a activar los avisos. |
+| `VAPID_CONTACTO` | No | Contacto que se envía a los servicios de avisos (`mailto:...` o `https:...`). Por omisión, la dirección del frontend si es https. |
 
 El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 
