@@ -12,10 +12,17 @@ Flujo:
   5. Ordenar los fragmentos elegidos como aparecen en el documento y unirlos en el contexto,
      numerados ([Fragmento 1], [Fragmento 2], ...). Cada fragmento conserva sus páginas para
      que cada pregunta pueda citar de dónde salió (ver generacion.agregar_fuentes).
+
+Con un TEMA o enfoque (documentos largos, fase 2) el paso 4 cambia: se buscan los fragmentos que hablan
+del tema con embeddings multilingües de Gemini (más una coincidencia de palabras para términos exactos
+como "Ley de Ohm"), se eligen con MMR (relevantes pero no repetidos) y se agregan sus vecinos para no
+cortar explicaciones. Si nada se parece al tema, TemaNoEncontrado: mejor avisar que dejar que la IA invente.
 """
 import bisect
 import io
+import math
 import re
+import unicodedata
 import uuid
 
 import chromadb
@@ -33,6 +40,10 @@ _chroma = chromadb.Client()
 
 class DocumentoSinTexto(ValueError):
     """El PDF no tiene texto extraíble (p. ej. un escaneo sin OCR)."""
+
+
+class TemaNoEncontrado(ValueError):
+    """Ningún fragmento del documento (o del rango) habla del tema pedido."""
 
 
 class RangoInvalido(ValueError):
@@ -140,20 +151,140 @@ def seleccionar_por_cobertura(embeddings: np.ndarray, k: int) -> list[int]:
     return sorted(elegidos)
 
 
+# ---------- Tema o enfoque (documentos largos, fase 2) ----------
+
+MAX_TEMA = 200               # caracteres del tema que se aceptan
+UMBRAL_TEMA = 0.67           # similitud mínima (coseno, embeddings de Gemini) para dar el tema por encontrado
+VENTANA_RELEVANCIA = 0.10    # candidatos: los que quedan a esta distancia del fragmento más parecido...
+PISO_CANDIDATOS = 0.64       # ...y por encima de esto (lo que no trata del tema ronda 0.5 a 0.63)
+PESO_LEXICO = 0.08           # cuánto suma que las palabras del tema aparezcan tal cual
+LAMBDA_MMR = 0.7             # 1 = solo relevancia; menos = más variedad entre los elegidos
+MAX_FRAGMENTOS_TEMA = 300    # tope de fragmentos que se mandan a embeber (costo y tiempo)
+
+_PALABRAS_VACIAS = set("""
+a al algo ante como con contra cual cuando de del desde donde e el ella ellas ellos en entre era es esa ese eso
+esta este esto fue ha hay la las le les lo los mas me mi muy no o os para pero por que se ser si sin sobre su sus
+tambien te tema temas tiene todo tu un una uno unos unas y ya capitulo unidad
+""".split())
+
+
+def limpiar_tema(tema: str | None) -> str:
+    """El tema sin espacios de más ni signos que puedan confundirse con las marcas del prompt."""
+    tema = re.sub(r"[<>{}\[\]`]", " ", tema or "")
+    return re.sub(r"\s+", " ", tema).strip()[:MAX_TEMA]
+
+
+def _raices(texto: str) -> set[str]:
+    """Palabras significativas sin acentos ni mayúsculas, recortadas a 6 letras (raíz aproximada)."""
+    sin_acentos = "".join(c for c in unicodedata.normalize("NFD", texto.lower()) if unicodedata.category(c) != "Mn")
+    return {p[:6] for p in re.findall(r"[a-z0-9]+", sin_acentos) if len(p) >= 3 and p not in _PALABRAS_VACIAS}
+
+
+def puntaje_lexico(tema: str, fragmentos: list[str]) -> np.ndarray:
+    """De 0 a 1: qué parte de las palabras del tema aparece en cada fragmento (las raras pesan más)."""
+    terminos = _raices(tema)
+    if not terminos or not fragmentos:
+        return np.zeros(len(fragmentos))
+    conjuntos = [_raices(f) for f in fragmentos]
+    pesos = {t: math.log((len(fragmentos) + 1) / (1 + sum(t in c for c in conjuntos))) + 1 for t in terminos}
+    total = sum(pesos.values())
+    return np.array([sum(p for t, p in pesos.items() if t in c) / total for c in conjuntos])
+
+
+def preseleccionar(lexico: np.ndarray, maximo: int = MAX_FRAGMENTOS_TEMA) -> list[int]:
+    """
+    Si hay demasiados fragmentos para embeber: todos los que mencionan el tema (los de más puntaje primero)
+    y, con el espacio que quede, una muestra pareja del resto del documento.
+    """
+    n = len(lexico)
+    if n <= maximo:
+        return list(range(n))
+    con_palabras = [int(i) for i in np.argsort(-lexico, kind="stable") if lexico[i] > 0][:maximo]
+    resto = [i for i in range(n) if i not in set(con_palabras)]
+    faltan = maximo - len(con_palabras)
+    muestra = [resto[int(j * len(resto) / faltan)] for j in range(faltan)] if faltan and resto else []
+    return sorted(con_palabras + muestra)
+
+
+def seleccionar_por_tema(puntaje: np.ndarray, embeddings: np.ndarray | None, k: int, piso: float = 0.0) -> list[int]:
+    """
+    Índices (ordenados por posición) de hasta k fragmentos sobre el tema:
+      1. candidatos: los que quedan a VENTANA_RELEVANCIA del mejor puntaje y no debajo de `piso`
+         (el mejor siempre entra);
+      2. MMR: se elige el más relevante y luego el que equilibre relevancia y diferencia con los ya elegidos
+         (sin embeddings, solo por relevancia);
+      3. cada elegido trae a sus vecinos (N-1 y N+1) para no cortar una explicación a la mitad.
+    """
+    n = len(puntaje)
+    mejor = float(puntaje.max())
+    corte = max(mejor - VENTANA_RELEVANCIA, min(piso, mejor))
+    candidatos = [int(i) for i in np.argsort(-puntaje, kind="stable") if puntaje[i] >= corte]
+    semillas, incluidos = [], set()
+    while candidatos and len(incluidos) < k:
+        if semillas and embeddings is not None:
+            parecido = (embeddings[candidatos] @ embeddings[semillas].T).max(axis=1)
+            valor = LAMBDA_MMR * puntaje[candidatos] - (1 - LAMBDA_MMR) * parecido
+            elegido = candidatos[int(np.argmax(valor))]
+        else:
+            elegido = candidatos[0]
+        candidatos.remove(elegido)
+        semillas.append(elegido)
+        for j in (elegido, elegido - 1, elegido + 1):
+            if 0 <= j < n and len(incluidos) < k:
+                incluidos.add(j)
+    return sorted(incluidos)
+
+
+def indices_por_tema(tema: str, fragmentos: list[str], k: int = MAX_FRAGMENTOS) -> tuple[list[int], dict]:
+    """
+    Los fragmentos sobre `tema` (índices ordenados) y datos para el registro. Lanza TemaNoEncontrado.
+    Si Gemini no responde, sigue solo con la coincidencia de palabras.
+    """
+    from generacion import embeber  # aquí: generacion crea el cliente de Gemini al importarse
+
+    lexico = puntaje_lexico(tema, fragmentos)
+    pool = preseleccionar(lexico)
+    try:
+        embeddings = embeber([fragmentos[i] for i in pool])
+        similitud = embeddings @ embeber([tema], consulta=True)[0]
+    except Exception as e:
+        print(f"AVISO tema: sin embeddings de Gemini ({e}); se usa solo la coincidencia de palabras")
+        embeddings = similitud = None
+
+    lexico_pool = lexico[pool]
+    if similitud is None:
+        encontrado = lexico_pool.max() > 0
+        puntaje = lexico_pool
+    else:
+        # Encontrado si algo se parece lo suficiente, o si todas sus palabras aparecen tal cual en un fragmento
+        encontrado = similitud.max() >= UMBRAL_TEMA or lexico_pool.max() >= 0.999
+        puntaje = similitud + PESO_LEXICO * lexico_pool
+    if not encontrado:
+        raise TemaNoEncontrado("El tema no parece estar en el documento"
+                               " (o en las páginas elegidas). Revisa cómo lo escribiste o elige otras páginas.")
+    elegidos = seleccionar_por_tema(puntaje, embeddings, k, piso=0.0 if similitud is None else PISO_CANDIDATOS)
+    datos = {"similitud_maxima": None if similitud is None else round(float(similitud.max()), 3),
+             "embebidos": len(pool) if similitud is not None else 0}
+    return [pool[i] for i in elegidos], datos
+
+
 def pagina_de(posicion: int, inicios: list[int]) -> int:
     """Número de página (desde 1) que contiene el carácter `posicion` del texto unido."""
     return max(1, bisect.bisect_right(inicios, posicion))
 
 
-def construir_contexto(contenido_pdf: bytes, pagina_inicio: int | None = None, pagina_fin: int | None = None) -> dict:
+def construir_contexto(contenido_pdf: bytes, pagina_inicio: int | None = None, pagina_fin: int | None = None,
+                       tema: str | None = None) -> dict:
     """
     Devuelve, para un PDF (o solo para sus páginas pagina_inicio..pagina_fin, si se indican):
       - "contexto": los fragmentos elegidos, numerados como [Fragmento N], para el prompt;
       - "fragmentos": [{"numero", "texto", "pagina", "pagina_fin"}] de esos mismos fragmentos
         (con el número de página del PDF completo, aunque se haya elegido un rango);
       - "fragmentos_totales" y "fragmentos_usados";
-      - "pagina_inicio", "pagina_fin" y "paginas_totales": el rango usado y las páginas del PDF.
-    Lanza RangoInvalido si el rango no existe y DocumentoSinTexto si no hay texto que leer.
+      - "pagina_inicio", "pagina_fin" y "paginas_totales": el rango usado y las páginas del PDF;
+      - "tema": el tema usado (o None), con los fragmentos elegidos por relevancia en vez de por cobertura.
+    Lanza RangoInvalido si el rango no existe, DocumentoSinTexto si no hay texto que leer y
+    TemaNoEncontrado si el tema no aparece.
     """
     paginas, inicio, fin, total = extraer_rango(contenido_pdf, pagina_inicio, pagina_fin)
     texto, inicios = unir_paginas(paginas)
@@ -161,10 +292,21 @@ def construir_contexto(contenido_pdf: bytes, pagina_inicio: int | None = None, p
         if (inicio, fin) != (1, total):
             raise DocumentoSinTexto(f"Las páginas {inicio} a {fin} no contienen texto que se pueda leer (¿son imágenes o un escaneo?).")
         raise DocumentoSinTexto("El PDF no contiene texto que se pueda leer (¿es un escaneo o una imagen?).")
-    desplazamiento = inicio - 1  # pagina_de cuenta desde la primera página extraída
 
     con_posiciones = fragmentar_con_posiciones(texto)
     fragmentos = [fragmento for _, _, fragmento in con_posiciones]
+    tema = limpiar_tema(tema) or None
+    if tema:
+        indices, datos = indices_por_tema(tema, fragmentos)
+        print(f"INFO tema: {len(indices)} fragmentos sobre el tema (similitud máxima {datos['similitud_maxima']},"
+              f" {datos['embebidos']} embebidos)")
+    else:
+        indices = _indices_por_cobertura(fragmentos)
+    return _armar_contexto(fragmentos, con_posiciones, inicios, indices, inicio, fin, total, tema)
+
+
+def _indices_por_cobertura(fragmentos: list[str]) -> list[int]:
+    """Sin tema: fragmentos que cubren todo el documento (embeddings locales de Chroma)."""
     nombre = f"doc_{uuid.uuid4().hex}"
     coleccion = _chroma.create_collection(name=nombre, metadata={"hnsw:space": "cosine"})
     try:
@@ -180,7 +322,11 @@ def construir_contexto(contenido_pdf: bytes, pagina_inicio: int | None = None, p
     finally:
         _chroma.delete_collection(nombre)
 
-    indices = seleccionar_por_cobertura(embeddings, MAX_FRAGMENTOS)
+    return seleccionar_por_cobertura(embeddings, MAX_FRAGMENTOS)
+
+
+def _armar_contexto(fragmentos, con_posiciones, inicios, indices, inicio, fin, total, tema) -> dict:
+    desplazamiento = inicio - 1  # pagina_de cuenta desde la primera página extraída
     elegidos = [
         {
             "numero": n,
@@ -199,4 +345,5 @@ def construir_contexto(contenido_pdf: bytes, pagina_inicio: int | None = None, p
         "pagina_inicio": inicio,
         "pagina_fin": fin,
         "paginas_totales": total,
+        "tema": tema,
     }

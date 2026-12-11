@@ -62,7 +62,7 @@ import versiones_impresas
 from auth import crear_token, usuario_actual, docente_actual, exigir_mismo_usuario, cuestionario_propio
 
 # --- RAG: recuperación (rag.py) y generación (generacion.py) ---
-from rag import construir_contexto, DocumentoSinTexto, RangoInvalido
+from rag import construir_contexto, DocumentoSinTexto, RangoInvalido, TemaNoEncontrado, MAX_TEMA
 from generacion import generar_preguntas, agregar_fuentes, RespuestaInvalida, COMPLEJIDAD_PREDETERMINADA, tipos_validos
 
 Complejidad = Literal["basico", "equilibrado", "avanzado"]
@@ -242,6 +242,8 @@ def generar_cuestionario(
     # Documentos largos (fase 1): solo estas páginas del PDF, ambas incluidas. Cualquiera puede faltar.
     pagina_inicio: int | None = Form(None, ge=1, le=100000),
     pagina_fin: int | None = Form(None, ge=1, le=100000),
+    # Fase 2: tema o enfoque (opcional). Sin él, preguntas de todo el documento o del rango.
+    tema: str | None = Form(None, max_length=MAX_TEMA),
     usuario: Usuario = Depends(docente_actual),
     db: Session = Depends(get_db)
 ):
@@ -265,8 +267,8 @@ def generar_cuestionario(
 
     # --- 3. RECUPERACIÓN (RAG por cobertura) ---
     try:
-        recuperado = construir_contexto(contenido, pagina_inicio, pagina_fin)
-    except RangoInvalido as e:
+        recuperado = construir_contexto(contenido, pagina_inicio, pagina_fin, tema)
+    except (RangoInvalido, TemaNoEncontrado) as e:
         raise HTTPException(status_code=422, detail=str(e))
     except DocumentoSinTexto as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -278,7 +280,8 @@ def generar_cuestionario(
 
     # --- 4. GENERACIÓN (Gemini) Y VALIDACIÓN ---
     try:
-        preguntas = generar_preguntas(recuperado["contexto"], num_preguntas, complejidad, tipos=tipos_validos(tipos.split(",")))
+        preguntas = generar_preguntas(recuperado["contexto"], num_preguntas, complejidad,
+                                      tipos=tipos_validos(tipos.split(",")), tema=recuperado.get("tema"))
         preguntas = normalizar_preguntas(agregar_fuentes(preguntas, recuperado.get("fragmentos", [])))
         preguntas = dentro_del_rango(preguntas, recuperado["pagina_inicio"], recuperado["pagina_fin"])
         if not preguntas:
@@ -330,6 +333,7 @@ def generar_cuestionario(
         "pagina_inicio": recuperado["pagina_inicio"],
         "pagina_fin": recuperado["pagina_fin"],
         "paginas_totales": recuperado["paginas_totales"],
+        "tema": recuperado.get("tema"),
     }
 
 

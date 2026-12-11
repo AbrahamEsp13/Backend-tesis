@@ -4,31 +4,9 @@ import pytest
 
 import main
 import rag
+from tests.pdf_prueba import pdf_con_paginas
 
 PDF = ("libro.pdf", b"%PDF-1.4 contenido de prueba", "application/pdf")
-
-
-def pdf_con_paginas(textos: list[str]) -> bytes:
-    """Un PDF mínimo y válido con una línea de texto por página (Helvetica), para pypdf."""
-    objetos = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
-    hijos = []
-    for texto in textos:
-        flujo = f"BT /F1 12 Tf 72 720 Td ({texto}) Tj ET".encode("latin-1")
-        objetos.append(f"<< /Length {len(flujo)} >>\nstream\n{flujo.decode('latin-1')}\nendstream")
-        contenido = len(objetos)
-        objetos.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {contenido} 0 R "
-                       f"/Resources << /Font << /F1 3 0 R >> >> >>")
-        hijos.append(f"{len(objetos)} 0 R")
-    objetos[1] = f"<< /Type /Pages /Kids [{' '.join(hijos)}] /Count {len(textos)} >>"
-    salida, posiciones = b"%PDF-1.4\n", []
-    for numero, objeto in enumerate(objetos, 1):
-        posiciones.append(len(salida))
-        salida += f"{numero} 0 obj\n{objeto}\nendobj\n".encode("latin-1")
-    xref = len(salida)
-    salida += f"xref\n0 {len(objetos) + 1}\n0000000000 65535 f \n".encode()
-    salida += "".join(f"{p:010d} 00000 n \n" for p in posiciones).encode()
-    salida += f"trailer\n<< /Size {len(objetos) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
-    return salida
 
 
 TEXTOS = [f"Pagina {n}: tema numero {n} con suficiente texto para formar un fragmento del capitulo {n}." for n in range(1, 11)]
@@ -107,7 +85,7 @@ def test_endpoint_pasa_el_rango_y_lo_devuelve(cliente, registrar, ia_simulada):
     docente, _ = registrar("docente", "docente")
     respuesta = generar(cliente, docente, pagina_inicio=4, pagina_fin=5)
     assert respuesta.status_code == 200, respuesta.text
-    assert {"rango": (4, 5)} in ia_simulada
+    assert {"rango": (4, 5), "tema": None} in ia_simulada
     datos = respuesta.json()
     assert (datos["pagina_inicio"], datos["pagina_fin"], datos["paginas_totales"]) == (4, 5, 5)
 
@@ -115,7 +93,7 @@ def test_endpoint_pasa_el_rango_y_lo_devuelve(cliente, registrar, ia_simulada):
 def test_endpoint_sin_rango_usa_todo(cliente, registrar, ia_simulada):
     docente, _ = registrar("docente", "docente")
     assert generar(cliente, docente).status_code == 200
-    assert {"rango": (None, None)} in ia_simulada
+    assert {"rango": (None, None), "tema": None} in ia_simulada
 
 
 def test_endpoint_rechaza_rangos_invalidos_sin_cobrar(cliente, registrar, ia_simulada):
@@ -128,7 +106,7 @@ def test_endpoint_rechaza_rangos_invalidos_sin_cobrar(cliente, registrar, ia_sim
 def test_endpoint_pagina_que_no_existe(cliente, registrar, monkeypatch):
     docente, _ = registrar("docente", "docente")
 
-    def contexto(contenido, pagina_inicio=None, pagina_fin=None):
+    def contexto(contenido, pagina_inicio=None, pagina_fin=None, tema=None):
         raise rag.RangoInvalido("El PDF tiene 10 páginas: la página 40 no existe.")
     monkeypatch.setattr(main, "construir_contexto", contexto)
     respuesta = generar(cliente, docente, pagina_inicio=40)

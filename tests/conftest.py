@@ -111,14 +111,14 @@ def ia_simulada(monkeypatch):
         {"numero": 1, "texto": "Introducción al curso.", "pagina": 1, "pagina_fin": 1},
         {"numero": 2, "texto": "Una clase define los atributos y métodos de sus objetos.", "pagina": 4, "pagina_fin": 5},
     ]
-    def contexto(contenido, pagina_inicio=None, pagina_fin=None):
-        llamadas.append({"rango": (pagina_inicio, pagina_fin)})
+    def contexto(contenido, pagina_inicio=None, pagina_fin=None, tema=None):
+        llamadas.append({"rango": (pagina_inicio, pagina_fin), "tema": tema})
         return {"contexto": "texto del pdf", "fragmentos": fragmentos, "fragmentos_totales": 3, "fragmentos_usados": 2,
-                "pagina_inicio": pagina_inicio or 1, "pagina_fin": pagina_fin or 5, "paginas_totales": 5}
+                "pagina_inicio": pagina_inicio or 1, "pagina_fin": pagina_fin or 5, "paginas_totales": 5, "tema": tema or None}
     monkeypatch.setattr(main, "construir_contexto", contexto)
 
-    def generar(contexto, num_preguntas, complejidad, tipos=None):
-        llamadas.append({"num_preguntas": num_preguntas, "complejidad": complejidad, "tipos": tipos})
+    def generar(contexto, num_preguntas, complejidad, tipos=None, tema=None):
+        llamadas.append({"num_preguntas": num_preguntas, "complejidad": complejidad, "tipos": tipos, **({"tema": tema} if tema else {})})
         # Como validar_preguntas: con los campos crudos fragmento y cita
         return [{"pregunta": "p", "opciones": ["a) x", "b) y"], "respuesta_correcta": "a) x",
                  "justificacion_pedagogica": "j", "puntuacion": 1,
