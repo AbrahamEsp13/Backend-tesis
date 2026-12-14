@@ -8,6 +8,9 @@
   (mismo sha256) se reutiliza. Nunca se comparte entre docentes. Se guarda el texto, no el archivo.
 - generar-cuestionario acepta documento_id con capítulos, páginas y/o tema (ver contexto_de_documento).
   Los embeddings de Gemini de cada fragmento se calculan una vez y se guardan (embeddings_fragmentos).
+- 4.3: la petición solo valida el PDF y cuenta sus páginas; la lectura del texto y la detección de capítulos
+  corren en segundo plano (BackgroundTasks). El frontend consulta GET /api/documentos/{id} hasta que el
+  estado pase de "procesando" a "listo" o "error".
 """
 import datetime
 import hashlib
@@ -15,14 +18,14 @@ import io
 import secrets
 
 import numpy as np
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from pypdf import PdfReader
 from sqlalchemy.orm import Session
 
 import limites
 import rag
 from auth import docente_actual
-from database import DocumentoAnalizado, EmbeddingFragmento, Usuario, ahora_utc, get_db
+from database import DocumentoAnalizado, EmbeddingFragmento, SessionLocal, Usuario, ahora_utc, get_db
 
 DURACION = datetime.timedelta(hours=24)
 MAX_TAMANO_PDF = 25 * 1024 * 1024        # 25 MB (el mismo límite que muestra el frontend)
@@ -32,6 +35,9 @@ MIN_PAGINAS_CAPITULOS_IA = 20            # documentos más cortos no necesitan c
 MAX_CAPITULOS = 80
 CARACTERES_ENCABEZADO = 120              # de cada página, para que Gemini detecte los capítulos
 MIN_TEXTO_PAGINA = 20                    # menos que esto: página sin texto (imagen o escaneo)
+TIEMPO_MAXIMO_ANALISIS = datetime.timedelta(minutes=10)  # más que esto procesando: se interrumpió (reinicio)
+
+PROCESANDO, LISTO, ERROR = "procesando", "listo", "error"
 
 ANALISIS_DOCENTE = limites.Limite(
     "analisis_docente", 30, datetime.timedelta(hours=1),
@@ -103,14 +109,21 @@ def completar_capitulos(capitulos: list[dict], total: int) -> list[dict]:
     return resultado
 
 
-def analizar_pdf(contenido: bytes) -> dict:
-    """Lee el PDF completo. Lanza DocumentoMuyLargo o rag.DocumentoSinTexto."""
-    lector = PdfReader(io.BytesIO(contenido))
-    total = len(lector.pages)
+def contar_paginas(contenido: bytes) -> int:
+    """Lo único que se hace antes de responder: abrir el PDF y contar sus páginas. Lanza DocumentoMuyLargo."""
+    total = len(PdfReader(io.BytesIO(contenido)).pages)
     if total > MAX_PAGINAS:
         raise DocumentoMuyLargo(
             f"El PDF tiene {total} páginas: se analizan documentos de hasta {MAX_PAGINAS}. "
             "Puedes generar igual indicando las páginas del capítulo que quieres evaluar.")
+    return total
+
+
+def analizar_pdf(contenido: bytes) -> dict:
+    """Lee el PDF completo. Lanza DocumentoMuyLargo o rag.DocumentoSinTexto."""
+    contar_paginas(contenido)
+    lector = PdfReader(io.BytesIO(contenido))
+    total = len(lector.pages)
     paginas = [rag._normalizar(pagina.extract_text() or "") for pagina in lector.pages]
     if len("".join(paginas).strip()) < 50:
         raise rag.DocumentoSinTexto("El PDF no contiene texto que se pueda leer (¿es un escaneo o una imagen?).")
@@ -137,9 +150,23 @@ def analizar_pdf(contenido: bytes) -> dict:
 
 # ---------- Guardado ----------
 
+def estado_de(documento: DocumentoAnalizado) -> str:
+    """procesando | listo | error. Un análisis que lleva demasiado procesando se interrumpió: error."""
+    estado = documento.estado or LISTO
+    if estado == PROCESANDO and documento.creado < ahora_utc() - TIEMPO_MAXIMO_ANALISIS:
+        return ERROR
+    return estado
+
+
 def datos_documento(documento: DocumentoAnalizado) -> dict:
+    estado = estado_de(documento)
+    error = None
+    if estado == ERROR:
+        error = documento.error or "El análisis del documento se interrumpió. Vuelve a elegir el PDF."
     return {
         "documento_id": documento.id,
+        "estado": estado,
+        "error": error,
         "nombre_archivo": documento.nombre_archivo,
         "paginas_totales": documento.paginas_totales,
         "paginas_sin_texto": documento.paginas_sin_texto,
@@ -168,13 +195,22 @@ def borrar_de_usuario(db: Session, usuario_id: int):
     _borrar(db, [fila.id for fila in db.query(DocumentoAnalizado.id).filter(DocumentoAnalizado.usuario_id == usuario_id)])
 
 
-def documento_de(db: Session, documento_id: str, usuario: Usuario) -> DocumentoAnalizado:
-    """El documento vigente del docente, o 404 (no existe, es de otro o caducó: lo mismo para no revelar nada)."""
+def documento_de(db: Session, documento_id: str, usuario: Usuario, listo: bool = False) -> DocumentoAnalizado:
+    """
+    El documento vigente del docente, o 404 (no existe, es de otro o caducó: lo mismo para no revelar nada).
+    Con `listo`, además 409 si aún se analiza y 422 si el análisis falló.
+    """
     documento = db.query(DocumentoAnalizado).filter(
         DocumentoAnalizado.id == documento_id, DocumentoAnalizado.usuario_id == usuario.id,
         DocumentoAnalizado.expira > ahora_utc()).first()
     if documento is None:
         raise HTTPException(status_code=404, detail="El documento ya no está disponible (se guarda 24 horas). Vuelve a subir el PDF.")
+    if listo:
+        estado = estado_de(documento)
+        if estado == PROCESANDO:
+            raise HTTPException(status_code=409, detail="El documento aún se está leyendo. Espera unos segundos e inténtalo de nuevo.")
+        if estado == ERROR:
+            raise HTTPException(status_code=422, detail=datos_documento(documento)["error"])
     return documento
 
 
@@ -241,44 +277,84 @@ def contexto_de_documento(db: Session, documento: DocumentoAnalizado, paginas: s
 
 # ---------- Endpoints ----------
 
+def procesar_documento(documento_id: str, contenido: bytes):
+    """
+    Tarea en segundo plano (4.3): lee el texto y los capítulos y deja el documento "listo", o "error" con un
+    mensaje para el docente. Usa su propia sesión: la de la petición ya se cerró.
+    """
+    db = SessionLocal()
+    try:
+        try:
+            analisis, error = analizar_pdf(contenido), None
+            print(f"INFO documentos: {analisis['paginas_totales']} páginas, {len(analisis['fragmentos'])} fragmentos "
+                  f"({sum(bool(f.get('ruido')) for f in analisis['fragmentos'])} de ruido), "
+                  f"{len(analisis['capitulos'])} capítulos ({analisis['origen_capitulos']})")
+        except (DocumentoMuyLargo, rag.DocumentoSinTexto) as e:
+            analisis, error = None, str(e)
+        except Exception as e:
+            print(f"ERROR al analizar el PDF: {e}")
+            analisis, error = None, "No se pudo leer el PDF. Verifica que no esté dañado o protegido."
+        documento = db.get(DocumentoAnalizado, documento_id)
+        if documento is None:
+            return  # el docente lo borró (o subió otros) mientras se analizaba
+        if analisis:
+            for campo, valor in analisis.items():
+                setattr(documento, campo, valor)
+            documento.estado = LISTO
+        else:
+            documento.estado, documento.error = ERROR, error
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        print(f"ERROR al guardar el análisis del PDF: {e}")
+    finally:
+        db.close()
+
+
 @router.post("")
-def analizar_documento(request: Request, archivo: UploadFile = File(...), usuario: Usuario = Depends(docente_actual),
-                       db: Session = Depends(get_db)):
-    """Docente: analiza un PDF (o reutiliza el análisis del mismo archivo) y devuelve páginas y capítulos."""
+def analizar_documento(request: Request, tareas: BackgroundTasks, archivo: UploadFile = File(...),
+                       usuario: Usuario = Depends(docente_actual), db: Session = Depends(get_db)):
+    """
+    Docente: empieza a analizar un PDF (estado "procesando"; ver procesar_documento) o reutiliza el análisis
+    del mismo archivo. Consultar GET /api/documentos/{id} hasta que esté "listo".
+    """
     contenido = leer_pdf_subido(archivo)
     huella = hashlib.sha256(contenido).hexdigest()
     ahora = ahora_utc()
-    existente = db.query(DocumentoAnalizado).filter(
+    mismos = db.query(DocumentoAnalizado).filter(
         DocumentoAnalizado.usuario_id == usuario.id, DocumentoAnalizado.hash_pdf == huella,
-        DocumentoAnalizado.expira > ahora).first()
+        DocumentoAnalizado.expira > ahora).all()
+    existente = next((d for d in mismos if estado_de(d) != ERROR), None)
     if existente:
         existente.expira = ahora + DURACION
         existente.nombre_archivo = archivo.filename
         db.commit()
         return datos_documento(existente)
+    _borrar(db, [d.id for d in mismos])  # análisis fallidos o interrumpidos del mismo PDF: se repiten
 
     limite = [(ANALISIS_DOCENTE, str(usuario.id))]
     limites.exigir(db, limite)
-    limites.anotar(db, limite)
     try:
-        analisis = analizar_pdf(contenido)
-    except (DocumentoMuyLargo, rag.DocumentoSinTexto) as e:
+        total = contar_paginas(contenido)
+    except DocumentoMuyLargo as e:
         # 422: el archivo es válido pero demasiado largo para analizarlo (se puede generar con un rango)
-        raise HTTPException(status_code=422 if isinstance(e, DocumentoMuyLargo) else 400, detail=str(e))
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
-        print(f"ERROR al analizar el PDF: {e}")
+        print(f"ERROR al abrir el PDF: {e}")
         raise HTTPException(status_code=400, detail="No se pudo leer el PDF. Verifica que no esté dañado o protegido.")
-    print(f"INFO documentos: {analisis['paginas_totales']} páginas, {len(analisis['fragmentos'])} fragmentos, "
-          f"{len(analisis['capitulos'])} capítulos ({analisis['origen_capitulos']})")
+    limites.anotar(db, limite)
 
     # Solo los más recientes de cada docente (este nuevo cuenta como uno)
     viejos = [fila.id for fila in db.query(DocumentoAnalizado.id).filter(DocumentoAnalizado.usuario_id == usuario.id)
               .order_by(DocumentoAnalizado.creado.desc()).offset(MAX_DOCUMENTOS_POR_DOCENTE - 1)]
     _borrar(db, viejos)
     documento = DocumentoAnalizado(id=secrets.token_urlsafe(16), usuario_id=usuario.id, hash_pdf=huella,
-                                   nombre_archivo=archivo.filename, creado=ahora, expira=ahora + DURACION, **analisis)
+                                   nombre_archivo=archivo.filename, creado=ahora, expira=ahora + DURACION,
+                                   paginas_totales=total, paginas_sin_texto=0, capitulos=[], fragmentos=[],
+                                   origen_capitulos="ninguno", estado=PROCESANDO)
     db.add(documento)
     db.commit()
+    tareas.add_task(procesar_documento, documento.id, contenido)
     return datos_documento(documento)
 
 

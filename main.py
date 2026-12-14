@@ -278,7 +278,7 @@ def generar_cuestionario(
     paginas_elegidas, titulos_capitulos = None, []
     try:
         if documento_id:
-            documento = documentos.documento_de(db, documento_id, usuario)
+            documento = documentos.documento_de(db, documento_id, usuario, listo=True)
             nombre_documento = documento.nombre_archivo
             paginas_elegidas, titulos_capitulos = documentos.paginas_de_seleccion(documento, capitulos, pagina_inicio, pagina_fin)
             recuperado = documentos.contexto_de_documento(db, documento, paginas_elegidas, tema)
@@ -295,8 +295,9 @@ def generar_cuestionario(
     except Exception as e:
         print(f"ERROR al leer el PDF: {e}")
         raise HTTPException(status_code=400, detail="No se pudo leer el PDF. Verifica que no esté dañado o protegido.")
-    print(f"INFO RAG: {recuperado['fragmentos_usados']} de {recuperado['fragmentos_totales']} fragmentos seleccionados por cobertura "
-          f"(páginas {recuperado['pagina_inicio']} a {recuperado['pagina_fin']} de {recuperado['paginas_totales']})")
+    print(f"INFO RAG: {recuperado['fragmentos_usados']} de {recuperado['fragmentos_totales']} fragmentos ({recuperado.get('seleccion')}, "
+          f"{recuperado.get('fragmentos_ruido', 0)} de ruido descartados; páginas {recuperado['pagina_inicio']} a "
+          f"{recuperado['pagina_fin']} de {recuperado['paginas_totales']})")
 
     # --- 4. GENERACIÓN (Gemini) Y VALIDACIÓN ---
     try:

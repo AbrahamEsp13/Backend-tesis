@@ -17,6 +17,10 @@ Con un TEMA o enfoque (documentos largos, fase 2) el paso 4 cambia: se buscan lo
 del tema con embeddings multilingües de Gemini (más una coincidencia de palabras para términos exactos
 como "Ley de Ohm"), se eligen con MMR (relevantes pero no repetidos) y se agregan sus vecinos para no
 cortar explicaciones. Si nada se parece al tema, TemaNoEncontrado: mejor avisar que dejar que la IA invente.
+
+Robustez (fase 4): los fragmentos que salen sobre todo de páginas de ruido (índice, índice alfabético,
+bibliografía, páginas casi vacías) no se eligen, salvo que no quede otra cosa; y sin tema, si todo lo
+elegido cabe en MAX_CARACTERES_CONTEXTO_AMPLIO, se manda completo.
 """
 import bisect
 import io
@@ -33,6 +37,9 @@ TAMANO_FRAGMENTO = 1000          # caracteres por fragmento
 SOLAPAMIENTO = 200               # caracteres compartidos entre fragmentos consecutivos
 MAX_CARACTERES_CONTEXTO = 24000  # presupuesto de contexto para el modelo (~6k tokens)
 MAX_FRAGMENTOS = MAX_CARACTERES_CONTEXTO // TAMANO_FRAGMENTO
+# Documentos largos 4.2: si lo elegido (un capítulo, un rango o un documento corto) cabe en este
+# presupuesto, se manda completo en lugar de solo MAX_FRAGMENTOS (~25k tokens: unas 30 a 40 páginas).
+MAX_CARACTERES_CONTEXTO_AMPLIO = 100000
 
 # Cliente en memoria. Cada documento usa su propia colección temporal.
 _chroma = chromadb.Client()
@@ -273,8 +280,59 @@ def pagina_de(posicion: int, inicios: list[int]) -> int:
     return max(1, bisect.bisect_right(inicios, posicion))
 
 
-def fragmentos_de_paginas(paginas: list[str], primera: int = 1) -> list[dict]:
-    """Fragmentos [{texto, pagina, pagina_fin}] del texto de `paginas`, la primera con el número `primera`."""
+# ---------- Páginas de ruido (documentos largos, 4.5) ----------
+
+MIN_TEXTO_UTIL = 150  # menos caracteres que esto: portada, página en blanco, separador de capítulo
+
+# Línea que termina en número de página: "Capítulo 3 ........ 45", "Fotosíntesis, 34, 56-58"
+_FIN_CON_PAGINA = re.compile(r"(\.{2,}|…|\s|,)\s*\d{1,4}(\s*[,–-]\s*\d{1,4})*\s*$")
+_ENCABEZADO_INDICE = re.compile(r"^(indice|contenido|tabla de contenidos?|sumario|contents|table of contents|index)\b")
+_ENCABEZADO_BIBLIOGRAFIA = re.compile(
+    r"^(bibliografia|referencias|obras citadas|fuentes consultadas|literatura citada|bibliography|references|works cited)\b")
+_ANIO_ENTRE_PARENTESIS = re.compile(r"\((1[5-9]|20)\d{2}[a-z]?\)")
+_ANIO = re.compile(r"\b(1[5-9]|20)\d{2}\b")
+_MARCA_DE_REFERENCIA = re.compile(r"\b(et al|pp?\.|eds?\.|editorial|vol\.|doi|isbn|press|universidad|university)|https?://")
+
+
+def _sin_acentos(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", texto.lower()) if unicodedata.category(c) != "Mn")
+
+
+def _parece_referencia(linea: str) -> bool:
+    return bool(_ANIO_ENTRE_PARENTESIS.search(linea) or (_ANIO.search(linea) and _MARCA_DE_REFERENCIA.search(linea)))
+
+
+def es_pagina_de_ruido(texto: str) -> bool:
+    """
+    Páginas que no sirven para hacer preguntas: casi vacías, índice o tabla de contenido (muchas líneas que
+    terminan en número de página), índice alfabético y bibliografía (muchas líneas con año y editorial,
+    "et al.", "pp.", etc.). Con el encabezado ("Índice", "Bibliografía"...) basta con una proporción menor.
+    """
+    if len(texto.strip()) < MIN_TEXTO_UTIL:
+        return True
+    lineas = [_sin_acentos(linea.strip()) for linea in texto.split("\n") if linea.strip()]
+    encabezado = " ".join(lineas[:3])
+    con_pagina = sum(bool(_FIN_CON_PAGINA.search(linea)) for linea in lineas) / len(lineas)
+    referencias = sum(_parece_referencia(linea) for linea in lineas) / len(lineas)
+    if len(lineas) >= 5 and (con_pagina >= 0.5 or referencias >= 0.4):
+        return True
+    return bool(_ENCABEZADO_INDICE.match(encabezado) and con_pagina >= 0.3
+                or _ENCABEZADO_BIBLIOGRAFIA.match(encabezado) and referencias >= 0.2)
+
+
+def _paginas_de_ruido(paginas: list[str]) -> list[bool]:
+    """
+    Qué páginas son ruido. Una página casi vacía sigue a la anterior: el final corto de un capítulo o un
+    separador van con su contenido, y una portada o páginas en blanco junto al índice quedan como ruido.
+    """
+    ruido = []
+    for pagina in paginas:
+        corta = len(pagina.strip()) < MIN_TEXTO_UTIL
+        ruido.append((ruido[-1] if ruido else True) if corta else es_pagina_de_ruido(pagina))
+    return ruido
+
+
+def _fragmentos_de_tramo(paginas: list[str], primera: int) -> list[dict]:
     texto, inicios = unir_paginas(paginas)
     desplazamiento = primera - 1  # pagina_de cuenta desde la primera página recibida
     return [
@@ -284,6 +342,28 @@ def fragmentos_de_paginas(paginas: list[str], primera: int = 1) -> list[dict]:
     ]
 
 
+def fragmentos_de_paginas(paginas: list[str], primera: int = 1) -> list[dict]:
+    """
+    Fragmentos [{texto, pagina, pagina_fin}] del texto de `paginas`, la primera con el número `primera`.
+    Los tramos de páginas de ruido se fragmentan aparte (así un fragmento no mezcla el índice con el
+    primer capítulo) y sus fragmentos llevan además "ruido": True.
+    """
+    ruido = _paginas_de_ruido(paginas)
+    resultado, inicio = [], 0
+    for k in range(1, len(paginas) + 1):
+        if k == len(paginas) or ruido[k] != ruido[inicio]:
+            tramo = _fragmentos_de_tramo(paginas[inicio:k], primera + inicio)
+            resultado += [{**f, "ruido": True} for f in tramo] if ruido[inicio] else tramo
+            inicio = k
+    return resultado
+
+
+def indices_utiles(fragmentos: list[dict]) -> list[int]:
+    """Los fragmentos que no son de ruido; si todos lo son (el docente eligió justo esas páginas), todos."""
+    utiles = [i for i, f in enumerate(fragmentos) if not f.get("ruido")]
+    return utiles or list(range(len(fragmentos)))
+
+
 def seleccionar_contexto(fragmentos: list[dict], tema: str | None = None, embeber_pool=None) -> dict:
     """
     Elige los fragmentos para el prompt (por tema si hay, si no por cobertura) y arma el contexto:
@@ -291,22 +371,31 @@ def seleccionar_contexto(fragmentos: list[dict], tema: str | None = None, embebe
       - "fragmentos": [{"numero", "texto", "pagina", "pagina_fin"}] de esos mismos fragmentos;
       - "fragmentos_totales", "fragmentos_usados" y "tema" (el usado, o None).
     `embeber_pool(indices)`: embeddings de esos fragmentos (ver indices_por_tema).
+    Los fragmentos de ruido (4.5) no se eligen. Sin tema, si los demás caben en MAX_CARACTERES_CONTEXTO_AMPLIO
+    van todos (4.2); "seleccion" dice cómo se eligieron: "tema", "completo" o "cobertura".
     """
-    textos = [f["texto"] for f in fragmentos]
+    utiles = indices_utiles(fragmentos)
+    textos = [fragmentos[i]["texto"] for i in utiles]
     tema = limpiar_tema(tema) or None
     if tema:
-        indices, datos = indices_por_tema(tema, textos, embeber_pool=embeber_pool)
+        pool_utiles = (lambda pool: embeber_pool([utiles[i] for i in pool])) if embeber_pool else None
+        indices, datos = indices_por_tema(tema, textos, embeber_pool=pool_utiles)
+        seleccion = "tema"
         print(f"INFO tema: {len(indices)} fragmentos sobre el tema (similitud máxima {datos['similitud_maxima']},"
               f" {datos['embebidos']} embebidos)")
+    elif sum(len(t) for t in textos) <= MAX_CARACTERES_CONTEXTO_AMPLIO:
+        indices, seleccion = list(range(len(textos))), "completo"
     else:
-        indices = _indices_por_cobertura(textos)
-    elegidos = [{"numero": n, "texto": fragmentos[i]["texto"], "pagina": fragmentos[i]["pagina"],
-                 "pagina_fin": fragmentos[i]["pagina_fin"]} for n, i in enumerate(indices, 1)]
+        indices, seleccion = _indices_por_cobertura(textos), "cobertura"
+    elegidos = [{"numero": n, "texto": fragmentos[utiles[i]]["texto"], "pagina": fragmentos[utiles[i]]["pagina"],
+                 "pagina_fin": fragmentos[utiles[i]]["pagina_fin"]} for n, i in enumerate(indices, 1)]
     return {
         "contexto": "\n\n".join(f"[Fragmento {f['numero']}]\n{f['texto']}" for f in elegidos),
         "fragmentos": elegidos,
         "fragmentos_totales": len(fragmentos),
         "fragmentos_usados": len(indices),
+        "fragmentos_ruido": len(fragmentos) - len(utiles),
+        "seleccion": seleccion,
         "tema": tema,
     }
 

@@ -218,7 +218,10 @@ class DocumentoAnalizado(Base):
     paginas_sin_texto = Column(Integer, nullable=False, default=0)
     capitulos = Column(JSON, nullable=False, default=list)  # [{titulo, nivel, pagina_inicio, pagina_fin}]
     origen_capitulos = Column(String, nullable=False, default="ninguno")  # marcadores | ia | ninguno
-    fragmentos = Column(JSON, nullable=False, default=list)  # [{texto, pagina, pagina_fin}] de todo el PDF
+    fragmentos = Column(JSON, nullable=False, default=list)  # [{texto, pagina, pagina_fin, ruido?}] de todo el PDF
+    # 4.3: el análisis corre en segundo plano. procesando | listo | error (None = listo: filas anteriores)
+    estado = Column(String, nullable=True)
+    error = Column(String, nullable=True)                    # mensaje para el docente si estado = error
     creado = Column(DateTime, nullable=False)
     expira = Column(DateTime, index=True, nullable=False)
 
@@ -443,6 +446,7 @@ COLUMNAS_NUEVAS = {
     Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP", "referencia_id": "INTEGER", "push_enviado": "TIMESTAMP"},
     Practica.__tablename__: {"respuestas_cortas": "JSON"},
     Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON", "ajustes": "JSON"},
+    DocumentoAnalizado.__tablename__: {"estado": "VARCHAR", "error": "VARCHAR"},
     InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON", "tiempo_extra": "INTEGER"},
 }
 

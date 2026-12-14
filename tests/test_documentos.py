@@ -41,7 +41,11 @@ PDF_MARCADORES = con_marcadores(pdf_con_paginas(LIBRO))
 
 
 def analizar(cliente, encabezados, contenido=PDF_MARCADORES, nombre="libro.pdf"):
-    return cliente.post("/api/documentos", headers=encabezados, files={"archivo": (nombre, contenido, "application/pdf")})
+    """Sube el PDF y devuelve el estado final (TestClient corre la tarea en segundo plano antes de responder)."""
+    respuesta = cliente.post("/api/documentos", headers=encabezados, files={"archivo": (nombre, contenido, "application/pdf")})
+    if respuesta.status_code != 200:
+        return respuesta
+    return cliente.get(f"/api/documentos/{respuesta.json()['documento_id']}", headers=encabezados)
 
 
 def generar(cliente, encabezados, **datos):
@@ -263,6 +267,60 @@ def test_limite_de_analisis(cliente, registrar, ia, monkeypatch):
     assert analizar(cliente, docente).status_code == 200
     assert analizar(cliente, docente).status_code == 200  # el mismo PDF no cuenta
     assert analizar(cliente, docente, pdf_con_paginas(LIBRO[:3])).status_code == 429
+
+
+# ---------- Análisis en segundo plano (4.3) ----------
+
+def test_el_analisis_corre_en_segundo_plano(cliente, registrar, ia):
+    docente, _ = registrar("docente", "docente")
+    inicial = cliente.post("/api/documentos", headers=docente, files={"archivo": ("libro.pdf", PDF_MARCADORES, "application/pdf")})
+    assert inicial.status_code == 200
+    # La respuesta sale antes del análisis: ya trae las páginas, pero no los capítulos
+    assert inicial.json()["estado"] == "procesando" and inicial.json()["paginas_totales"] == 12
+    assert inicial.json()["capitulos"] == []
+    final = cliente.get(f"/api/documentos/{inicial.json()['documento_id']}", headers=docente).json()
+    assert final["estado"] == "listo" and final["error"] is None and len(final["capitulos"]) == 5
+
+
+def test_no_se_genera_mientras_se_analiza(cliente, registrar, ia, db):
+    docente, _ = registrar("docente", "docente")
+    documento_id = analizar(cliente, docente).json()["documento_id"]
+    documento = db.get(DocumentoAnalizado, documento_id)
+    documento.estado = "procesando"
+    db.commit()
+    respuesta = generar(cliente, docente, documento_id=documento_id)
+    assert respuesta.status_code == 409 and "leyendo" in respuesta.json()["detail"]
+    assert ia["contextos"] == []
+
+
+def test_pdf_sin_texto_termina_en_error_y_se_puede_repetir(cliente, registrar, ia, db):
+    docente, _ = registrar("docente", "docente")
+    escaneo = pdf_con_paginas([" "] * 3)
+    datos = analizar(cliente, docente, escaneo).json()
+    assert datos["estado"] == "error" and "texto" in datos["error"]
+    respuesta = generar(cliente, docente, documento_id=datos["documento_id"])
+    assert respuesta.status_code == 422 and "texto" in respuesta.json()["detail"]
+    # Subir el mismo PDF otra vez repite el análisis (no se queda con el error)
+    otra = analizar(cliente, docente, escaneo).json()
+    assert otra["documento_id"] != datos["documento_id"] and db.query(DocumentoAnalizado).count() == 1
+
+
+def test_analisis_interrumpido_se_repite(cliente, registrar, ia, db):
+    docente, _ = registrar("docente", "docente")
+    documento_id = analizar(cliente, docente).json()["documento_id"]
+    documento = db.get(DocumentoAnalizado, documento_id)
+    documento.estado = "procesando"  # p. ej. el servidor se reinició a mitad del análisis
+    documento.creado -= documentos.TIEMPO_MAXIMO_ANALISIS + datetime.timedelta(minutes=1)
+    db.commit()
+    datos = cliente.get(f"/api/documentos/{documento_id}", headers=docente).json()
+    assert datos["estado"] == "error" and "interrumpió" in datos["error"]
+    nuevo = analizar(cliente, docente).json()
+    assert nuevo["estado"] == "listo" and nuevo["documento_id"] != documento_id
+
+
+def test_si_lo_borran_mientras_se_analiza_no_falla(db):
+    documentos.procesar_documento("no-existe", PDF_MARCADORES)
+    assert db.query(DocumentoAnalizado).count() == 0
 
 
 def test_prompt_de_capitulos():
