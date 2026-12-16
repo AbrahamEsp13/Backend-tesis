@@ -124,7 +124,7 @@ def analizar_pdf(contenido: bytes) -> dict:
     contar_paginas(contenido)
     lector = PdfReader(io.BytesIO(contenido))
     total = len(lector.pages)
-    paginas = [rag._normalizar(pagina.extract_text() or "") for pagina in lector.pages]
+    paginas = rag.quitar_encabezados([rag._normalizar(pagina.extract_text() or "") for pagina in lector.pages])
     if len("".join(paginas).strip()) < 50:
         raise rag.DocumentoSinTexto("El PDF no contiene texto que se pueda leer (¿es un escaneo o una imagen?).")
 
@@ -133,7 +133,7 @@ def analizar_pdf(contenido: bytes) -> dict:
         try:
             from generacion import detectar_capitulos
             encabezados = [" ".join(p.split())[:CARACTERES_ENCABEZADO] for p in paginas]
-            capitulos = [{**c, "nivel": 1} for c in detectar_capitulos(encabezados)]
+            capitulos = [{"nivel": 1, **c} for c in detectar_capitulos(encabezados)]
             origen = "ia"
         except Exception as e:
             print(f"AVISO documentos: Gemini no detectó los capítulos ({e})")

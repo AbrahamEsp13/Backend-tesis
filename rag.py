@@ -73,10 +73,53 @@ def _normalizar(texto: str) -> str:
     return re.sub(r"[ \t]+", " ", re.sub(r"\n{3,}", "\n\n", texto)).strip()
 
 
+# ---------- Encabezados y pies de página repetidos (fase 5) ----------
+
+LINEAS_BORDE = 5              # un encabezado puede tener varias líneas (título, ISBN, autores, DOI)
+MIN_PAGINAS_ENCABEZADO = 4    # con menos páginas no se puede saber qué se repite
+PROPORCION_ENCABEZADO = 0.3   # repetida en al menos el 30 % de las páginas (pares e impares pueden ser distintos)
+MAX_LARGO_ENCABEZADO = 150    # un encabezado es una línea corta; un párrafo parecido en varias páginas no lo es
+
+
+def _clave_borde(linea: str) -> str:
+    """La línea sin mayúsculas, espacios ni números (el número de página cambia en cada una). Vacía si es larga."""
+    if len(linea) > MAX_LARGO_ENCABEZADO:
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", linea.lower())).strip()
+
+
+def quitar_encabezados(paginas: list[str]) -> list[str]:
+    """
+    Quita los encabezados y pies que se repiten en muchas páginas ("Autor - ISBN - DOI", "Página 12"): ocupan
+    espacio en cada fragmento y, al detectar capítulos con las primeras letras de cada página, todas
+    parecerían iguales. De cada página se quitan, desde arriba y desde abajo, las líneas repetidas hasta llegar
+    a una que no lo sea (como mucho LINEAS_BORDE por lado): el texto del medio nunca se toca.
+    """
+    if len(paginas) < MIN_PAGINAS_ENCABEZADO:
+        return paginas
+    lineas = [[r for r in p.split("\n") if r.strip()] for p in paginas]
+    conteo: dict[str, int] = {}
+    for renglones in lineas:
+        for clave in {_clave_borde(r) for r in renglones[:LINEAS_BORDE] + renglones[-LINEAS_BORDE:]}:
+            conteo[clave] = conteo.get(clave, 0) + 1
+    repetidas = {c for c, n in conteo.items() if c and n >= max(3, PROPORCION_ENCABEZADO * len(paginas))}
+    if not repetidas:
+        return paginas
+    resultado = []
+    for pagina, renglones in zip(paginas, lineas):
+        inicio, fin = 0, len(renglones)
+        while inicio < min(fin, LINEAS_BORDE) and _clave_borde(renglones[inicio]) in repetidas:
+            inicio += 1
+        while fin > inicio and len(renglones) - fin < LINEAS_BORDE and _clave_borde(renglones[fin - 1]) in repetidas:
+            fin -= 1
+        resultado.append(pagina if (inicio, fin) == (0, len(renglones)) else "\n".join(renglones[inicio:fin]))
+    return resultado
+
+
 def extraer_paginas(contenido_pdf: bytes) -> list[str]:
     """Texto normalizado de cada página (la página N está en la posición N-1)."""
     lector = PdfReader(io.BytesIO(contenido_pdf))
-    return [_normalizar(pagina.extract_text() or "") for pagina in lector.pages]
+    return quitar_encabezados([_normalizar(pagina.extract_text() or "") for pagina in lector.pages])
 
 
 def extraer_rango(contenido_pdf: bytes, inicio: int | None = None, fin: int | None = None) -> tuple[list[str], int, int, int]:
@@ -88,7 +131,7 @@ def extraer_rango(contenido_pdf: bytes, inicio: int | None = None, fin: int | No
     lector = PdfReader(io.BytesIO(contenido_pdf))
     total = len(lector.pages)
     inicio, fin = validar_rango(total, inicio, fin)
-    textos = [_normalizar(lector.pages[i].extract_text() or "") for i in range(inicio - 1, fin)]
+    textos = quitar_encabezados([_normalizar(lector.pages[i].extract_text() or "") for i in range(inicio - 1, fin)])
     return textos, inicio, fin, total
 
 
@@ -286,11 +329,17 @@ MIN_TEXTO_UTIL = 150  # menos caracteres que esto: portada, página en blanco, s
 
 # Línea que termina en número de página: "Capítulo 3 ........ 45", "Fotosíntesis, 34, 56-58"
 _FIN_CON_PAGINA = re.compile(r"(\.{2,}|…|\s|,)\s*\d{1,4}(\s*[,–-]\s*\d{1,4})*\s*$")
+# Puntos guía de un índice ("1.2. Balances . . . . . . ."): a veces pypdf pierde el número de página
+_PUNTOS_GUIA = re.compile(r"(\.\s?){5,}\s*\d{0,4}\s*$")
 _ENCABEZADO_INDICE = re.compile(r"^(indice|contenido|tabla de contenidos?|sumario|contents|table of contents|index)\b")
 _ENCABEZADO_BIBLIOGRAFIA = re.compile(
     r"^(bibliografia|referencias|obras citadas|fuentes consultadas|literatura citada|bibliography|references|works cited)\b")
 _ANIO_ENTRE_PARENTESIS = re.compile(r"\((1[5-9]|20)\d{2}[a-z]?\)")
 _ANIO = re.compile(r"\b(1[5-9]|20)\d{2}\b")
+# Estilo autor-fecha: "Apellido, Nombre. 2004. Título." o "—. 2023. «Título»"
+_ANIO_AUTOR_FECHA = re.compile(r"(\.|—)\s(1[5-9]|20)\d{2}[a-z]?\.(\s|$)")
+# Año al final de la referencia: "Barcelona, Reverte, 1986."
+_ANIO_AL_FINAL = re.compile(r",\s(1[5-9]|20)\d{2}[a-z]?\.\s*$")
 _MARCA_DE_REFERENCIA = re.compile(r"\b(et al|pp?\.|eds?\.|editorial|vol\.|doi|isbn|press|universidad|university)|https?://")
 
 
@@ -299,7 +348,8 @@ def _sin_acentos(texto: str) -> str:
 
 
 def _parece_referencia(linea: str) -> bool:
-    return bool(_ANIO_ENTRE_PARENTESIS.search(linea) or (_ANIO.search(linea) and _MARCA_DE_REFERENCIA.search(linea)))
+    return bool(_ANIO_ENTRE_PARENTESIS.search(linea) or _ANIO_AUTOR_FECHA.search(linea) or _ANIO_AL_FINAL.search(linea)
+                or (_ANIO.search(linea) and _MARCA_DE_REFERENCIA.search(linea)))
 
 
 def es_pagina_de_ruido(texto: str) -> bool:
@@ -312,12 +362,13 @@ def es_pagina_de_ruido(texto: str) -> bool:
         return True
     lineas = [_sin_acentos(linea.strip()) for linea in texto.split("\n") if linea.strip()]
     encabezado = " ".join(lineas[:3])
-    con_pagina = sum(bool(_FIN_CON_PAGINA.search(linea)) for linea in lineas) / len(lineas)
+    con_pagina = sum(bool(_FIN_CON_PAGINA.search(linea) or _PUNTOS_GUIA.search(linea)) for linea in lineas) / len(lineas)
     referencias = sum(_parece_referencia(linea) for linea in lineas) / len(lineas)
-    if len(lineas) >= 5 and (con_pagina >= 0.5 or referencias >= 0.4):
+    # Cada referencia ocupa 2 o 3 líneas: con que una de cada cuatro lo parezca basta
+    if len(lineas) >= 5 and (con_pagina >= 0.5 or referencias >= 0.25):
         return True
     return bool(_ENCABEZADO_INDICE.match(encabezado) and con_pagina >= 0.3
-                or _ENCABEZADO_BIBLIOGRAFIA.match(encabezado) and referencias >= 0.2)
+                or _ENCABEZADO_BIBLIOGRAFIA.match(encabezado) and referencias >= 0.15)
 
 
 def _paginas_de_ruido(paginas: list[str]) -> list[bool]:

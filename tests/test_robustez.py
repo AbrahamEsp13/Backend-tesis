@@ -100,3 +100,70 @@ def test_si_no_cabe_se_elige_por_cobertura(monkeypatch):
 
 def pytest_fail(mensaje):
     raise AssertionError(mensaje)
+
+
+# ---------- Encabezados repetidos y índices sin números (fase 5, con PDFs reales) ----------
+
+ENCABEZADO = ["Teoría de la comunicación y cultura digital", "ISBN: 978-84-10349-95-7", "Guillermo Sanahuja Peris"]
+
+
+PALABRAS = ["fotosíntesis", "mitosis", "revolución", "ley de Ohm", "célula", "energía", "ecosistema", "átomo",
+            "molécula", "genética", "evolución", "clima"]
+
+
+def _cuerpo(n: int) -> str:
+    """Texto distinto en cada página (como en un libro real), no solo con otro número."""
+    return f"En esta página se explica la {PALABRAS[n % len(PALABRAS)]}.\nY luego su relación con la {PALABRAS[(n + 5) % len(PALABRAS)]}."
+
+
+def _pagina(n: int, cuerpo: str) -> str:
+    return "\n".join([f"{n}{ENCABEZADO[0]}", *ENCABEZADO[1:], cuerpo, f"Página {n}"])
+
+
+def test_quita_encabezados_de_varias_lineas_y_numeros_de_pagina():
+    paginas = [_pagina(n, _cuerpo(n)) for n in range(1, 9)]
+    limpias = rag.quitar_encabezados(paginas)
+    assert limpias == [_cuerpo(n) for n in range(1, 9)]
+
+
+def test_encabezados_alternos_de_paginas_pares_e_impares():
+    paginas = [("Autores del libro\n" if n % 2 else "Título del libro\n") + _cuerpo(n) for n in range(1, 11)]
+    assert rag.quitar_encabezados(paginas) == [_cuerpo(n) for n in range(1, 11)]
+
+
+def test_no_toca_el_texto_del_medio_ni_los_parrafos_ni_documentos_cortos():
+    repetida = "Esta frase se repite en todas las páginas."
+    paginas = [f"{_cuerpo(n)}\n{repetida}\nFin de la {PALABRAS[n]}." for n in range(1, 9)]
+    assert rag.quitar_encabezados(paginas) == paginas  # no está en el borde: hay texto propio antes y después
+    # Un párrafo largo que solo cambia en sus números no es un encabezado
+    largas = [f"Pagina {n}: " + "la fotosintesis convierte la luz en energia quimica " * 4 for n in range(1, 9)]
+    assert rag.quitar_encabezados(largas) == largas
+    cortas = [_pagina(n, "texto") for n in range(1, 4)]
+    assert rag.quitar_encabezados(cortas) == cortas
+
+
+def test_indice_con_puntos_guia_sin_numeros():
+    """pypdf a veces pierde los números de página del índice y deja solo los puntos guía."""
+    indice = "ÍNDICE\n" + "\n".join(f"{n}.1. Sección número {n} del libro . . . . . . . . . . . . . . ." for n in range(1, 9))
+    assert rag.es_pagina_de_ruido(indice)
+
+
+def test_bibliografias_en_otros_estilos():
+    """Estilos vistos en libros reales: autor-fecha ("Apellido, Nombre. 2004. Título.") y año al final."""
+    autor_fecha = """Bibliografía
+Aguado-Terrón, Juan Miguel. 2004. Introducción a las teorías de la comunica-
+ción y la información. Murcia: Universidad de Murcia, ICE.
+—. 2023. «Hipercomunicación digital, posverdad y complejidad social». En La
+mirada mediática. Madrid: Fragua, 155-179.
+Lévy, Pierre. 2007. Cibercultura. La cultura de la sociedad digital. Barcelona:
+Anthropos."""
+    anio_al_final = """Atkinson, Bernard, Reactores bioquímicos, Barcelona, Reverte, 1986.
+Aris, Rutherford, Elementary chemical reactor analysis, Boston, Butter-
+worths, 1989.
+Lee, H. H., Heterogeneous reactor design, Boston, Butteworth, 1984.
+Levenspiel, Octave, The chemical reactor minibook, Corvallis, Oregon,
+OSU Bookstores, 1979.
+Missen, Ronald W., Introduction to chemical reaction engineering, Nueva York, 1999."""
+    assert rag.es_pagina_de_ruido(autor_fecha)
+    assert rag.es_pagina_de_ruido(anio_al_final)
+    assert not rag.es_pagina_de_ruido(HISTORIA)

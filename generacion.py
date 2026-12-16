@@ -621,6 +621,7 @@ def generar_variantes(items: list[dict], originales: dict[int, dict]) -> dict[in
 class CapituloIA(BaseModel):
     titulo: str
     pagina: int
+    nivel: int = 1
 
 
 def construir_prompt_capitulos(encabezados: list[str]) -> str:
@@ -632,7 +633,10 @@ Identifica dónde EMPIEZA cada capítulo, unidad o tema principal: la página do
 - No cuentes el índice ni la tabla de contenido (ahí aparecen todos los títulos juntos): solo la página donde
   empieza de verdad cada capítulo.
 - Ignora encabezados o pies que se repiten en muchas páginas (nombre del libro, del autor, número de página).
-- Incluye, si existen, la introducción y los anexos o la bibliografía como entradas propias.
+- Incluye, si existen, la introducción, el prólogo y la bibliografía final como entradas propias.
+- "nivel": 1 para cada capítulo, unidad o tema principal (y la introducción, el prólogo o la bibliografía
+  final); 2 para lo que va DENTRO de un capítulo con su propio título de página, como sus anexos o su
+  sección de problemas o ejercicios. Así un capítulo abarca también sus anexos y problemas.
 - "titulo": el título tal como aparece (puedes quitar el número de página o puntos suspensivos).
 - "pagina": el número N de [Página N].
 - Si el documento no está dividido en capítulos o temas, devuelve una lista vacía.
@@ -642,7 +646,7 @@ Identifica dónde EMPIEZA cada capítulo, unidad o tema principal: la página do
 
 
 def detectar_capitulos(encabezados: list[str]) -> list[dict]:
-    """[{titulo, pagina}] según Gemini, ordenados y sin páginas inválidas ni repetidas."""
+    """[{titulo, pagina, nivel}] según Gemini (nivel 1 o 2), ordenados y sin páginas inválidas ni repetidas."""
     respuesta = _cliente.models.generate_content(
         model=MODELO,
         contents=construir_prompt_capitulos(encabezados),
@@ -665,5 +669,6 @@ def detectar_capitulos(encabezados: list[str]) -> list[dict]:
             continue
         if titulo and 1 <= pagina <= len(encabezados) and pagina not in vistas:
             vistas.add(pagina)
-            capitulos.append({"titulo": titulo, "pagina": pagina})
+            nivel = 2 if item.get("nivel") == 2 else 1
+            capitulos.append({"titulo": titulo, "pagina": pagina, "nivel": nivel})
     return sorted(capitulos, key=lambda c: c["pagina"])

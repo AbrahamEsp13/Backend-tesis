@@ -323,6 +323,17 @@ def test_si_lo_borran_mientras_se_analiza_no_falla(db):
     assert db.query(DocumentoAnalizado).count() == 0
 
 
+def test_capitulos_de_la_ia_con_niveles(cliente, registrar, ia, monkeypatch):
+    """Los anexos y problemas (nivel 2) quedan dentro de su capítulo, que no termina donde empiezan."""
+    docente, _ = registrar("docente", "docente")
+    monkeypatch.setattr(generacion, "detectar_capitulos", lambda encabezados: [
+        {"titulo": "Capítulo 1", "pagina": 1, "nivel": 1}, {"titulo": "Problemas", "pagina": 8, "nivel": 2},
+        {"titulo": "Capítulo 2", "pagina": 11, "nivel": 1}])
+    datos = analizar(cliente, docente, pdf_con_paginas(LIBRO * 2)).json()
+    assert [(c["titulo"], c["nivel"], c["pagina_inicio"], c["pagina_fin"]) for c in datos["capitulos"]] == [
+        ("Capítulo 1", 1, 1, 10), ("Problemas", 2, 8, 10), ("Capítulo 2", 1, 11, 24)]
+
+
 def test_prompt_de_capitulos():
     prompt = generacion.construir_prompt_capitulos(["Indice", "", "Capitulo 1. Celulas"])
     assert "[Página 1] Indice" in prompt and "[Página 3] Capitulo 1. Celulas" in prompt and "[Página 2]" not in prompt
