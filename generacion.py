@@ -27,9 +27,13 @@ from calificacion import OPCION_MULTIPLE, OPCIONES_VERDADERO_FALSO, RESPUESTA_CO
 load_dotenv()
 # El modo JSON (response_mime_type / response_schema) solo existe en la API v1beta;
 # las versiones recientes de google-genai usan v1 por defecto y responden 400 sin esto.
+# Reintentos: Gemini responde 503 ("alta demanda") con frecuencia y suele pasar en segundos. Hasta 3 intentos
+# con espera de 2 a 8 s, solo para errores pasajeros del servidor. El 429 (cuota agotada) no se reintenta:
+# esperar unos segundos dentro de la petición del docente no lo resuelve.
+REINTENTOS_GEMINI = types.HttpRetryOptions(attempts=3, initial_delay=2.0, max_delay=8.0, http_status_codes=[500, 502, 503, 504])
 _cliente = genai.Client(
     api_key=os.getenv("GEMINI_API_KEY"),
-    http_options=types.HttpOptions(api_version="v1beta"),
+    http_options=types.HttpOptions(api_version="v1beta", retry_options=REINTENTOS_GEMINI),
 )
 MODELO = "gemini-2.5-flash"
 # Documentos largos, fase 2: embeddings multilingües para buscar el tema que pide el docente
