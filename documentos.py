@@ -15,6 +15,7 @@
 import datetime
 import hashlib
 import io
+import itertools
 import secrets
 
 import numpy as np
@@ -240,19 +241,25 @@ def paginas_de_seleccion(documento: DocumentoAnalizado, capitulos: str | None, i
     return None, []
 
 
-def _embeddings_con_cache(db: Session, documento: DocumentoAnalizado, indices: list[int]) -> np.ndarray:
-    """Embeddings de los fragmentos `indices` del documento: los guardados, y los que falten se piden y guardan."""
-    from generacion import embeber
+def _embeddings_con_cache(db: Session, documento: DocumentoAnalizado, indices: list[int]) -> list[np.ndarray]:
+    """
+    Embeddings de los fragmentos `indices` del documento, en ese orden: los guardados, y los que falten se piden.
+    Cada lote se guarda al recibirlo: si la cuota de Gemini se acaba a la mitad, el siguiente intento sigue desde
+    ahí. En ese caso devuelve solo los primeros, hasta el primero que falta.
+    """
     guardados = {fila.indice: np.frombuffer(fila.vector, dtype=np.float32) for fila in db.query(EmbeddingFragmento).filter(
         EmbeddingFragmento.documento_id == documento.id, EmbeddingFragmento.indice.in_(indices))}
     faltan = [i for i in indices if i not in guardados]
-    if faltan:
-        nuevos = embeber([documento.fragmentos[i]["texto"] for i in faltan]).astype(np.float32)
-        for i, vector in zip(faltan, nuevos):
+
+    def guardar(inicio: int, vectores: np.ndarray):
+        for i, vector in zip(faltan[inicio:], np.asarray(vectores, dtype=np.float32)):
             guardados[i] = vector
             db.add(EmbeddingFragmento(documento_id=documento.id, indice=i, vector=vector.tobytes()))
         db.commit()
-    return np.vstack([guardados[i] for i in indices]).astype(float)
+
+    if faltan:
+        rag.embeber_por_lotes([documento.fragmentos[i]["texto"] for i in faltan], al_recibir=guardar)
+    return [guardados[i] for i in itertools.takewhile(guardados.__contains__, indices)]
 
 
 def contexto_de_documento(db: Session, documento: DocumentoAnalizado, paginas: set[int] | None, tema: str | None) -> dict:

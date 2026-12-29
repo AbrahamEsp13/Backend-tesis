@@ -43,7 +43,7 @@ def test_el_contexto_sale_del_tema(gemini_simulado):
     paginas = {f["pagina"] for f in recuperado["fragmentos"]}
     # Las páginas de mitosis (4 a 7) y, como mucho, un vecino de cada lado
     assert {4, 5, 6, 7} <= paginas <= {3, 4, 5, 6, 7, 8}
-    assert gemini_simulado == [{"textos": recuperado["fragmentos_totales"], "consulta": False}, {"textos": 1, "consulta": True}]
+    assert gemini_simulado == [{"textos": 1, "consulta": True}, {"textos": recuperado["fragmentos_totales"], "consulta": False}]
 
 
 def test_tema_con_rango(gemini_simulado):
@@ -96,6 +96,85 @@ def test_preseleccion_con_demasiados_fragmentos():
     pool = rag.preseleccionar(lexico, 50)
     assert len(pool) == 50 and {10, 500, 900} <= set(pool)
     assert pool == sorted(pool) and max(pool) > 800  # el resto, repartido en todo el documento
+
+
+def test_una_palabra_muy_comun_no_llena_el_cupo_con_el_principio():
+    pool = rag.preseleccionar(np.array([1.0] * 400 + [0.0] * 100), 80)
+    assert len(pool) == 80
+    assert sum(200 <= i < 400 for i in pool) >= 30 and any(i >= 400 for i in pool)
+
+
+def test_orden_de_envio():
+    lexico = np.zeros(100)
+    lexico[[70, 30]] = [1.0, 0.5]
+    orden = rag.orden_de_envio(list(range(100)), lexico)
+    assert orden[:2] == [70, 30] and sorted(orden) == list(range(100))
+    assert max(orden[2:22]) > 70  # el primer lote ya cubre todo el documento
+
+
+def test_vecinos_del_documento_y_no_de_la_muestra():
+    """Con una muestra (10, 50, 90), los vecinos del 50 son 49 y 51, no 10 y 90."""
+    puntaje = np.array([0.1, 0.9, 0.1])
+    assert rag.seleccionar_por_tema(puntaje, np.eye(3), 24, posiciones=[10, 50, 90], total=100) == [49, 50, 51]
+    assert rag.seleccionar_por_tema(puntaje, np.eye(3), 24, posiciones=[10, 99, 20], total=100) == [98, 99]
+
+
+# ---------- cuota de embeddings ----------
+
+LARGO = [f"parte {i} de la fotosintesis" for i in range(200)] + [f"parte {i} de la mitosis" for i in range(200, 230)] \
+    + [f"parte {i} de la revolucion" for i in range(230, 400)]
+
+
+def con_cuota(monkeypatch, fragmentos_disponibles):
+    """Gemini simulado que responde 429 cuando se pasa de esa cantidad de fragmentos."""
+    enviados = []
+
+    def embeber(textos, consulta=False):
+        if not consulta:
+            if len(enviados) + len(textos) > fragmentos_disponibles:
+                raise RuntimeError("429 cuota")
+            enviados.extend(textos)
+        return embeber_falso(textos, consulta)
+    monkeypatch.setattr(generacion, "embeber", embeber)
+    return enviados
+
+
+def test_documento_largo_embebe_solo_el_tope(monkeypatch):
+    enviados = con_cuota(monkeypatch, 1000)
+    elegidos, datos = rag.indices_por_tema("mitosis", LARGO)
+    assert len(enviados) == datos["embebidos"] == rag.MAX_FRAGMENTOS_TEMA
+    assert set(elegidos) <= set(range(199, 231))
+
+
+def test_si_la_cuota_corta_a_la_mitad_usa_los_lotes_recibidos(monkeypatch):
+    con_cuota(monkeypatch, 45)
+    elegidos, datos = rag.indices_por_tema("mitosis", LARGO)
+    assert datos["embebidos"] == 40 and datos["similitud_maxima"] > rag.UMBRAL_TEMA
+    assert set(elegidos) <= set(range(199, 231))
+
+
+def test_a_medias_y_sin_parecido_deciden_las_palabras(monkeypatch):
+    """Lo recibido no se parece al tema, pero faltaron fragmentos: no se puede decir que no está."""
+    def embeber(textos, consulta=False):
+        if not consulta and "parte 1 " in textos[0]:
+            raise RuntimeError("429 cuota")
+        return np.tile([1.0, 0.0] if consulta else [0.0, 1.0], (len(textos), 1))
+    monkeypatch.setattr(generacion, "embeber", embeber)
+    monkeypatch.setattr(rag, "orden_de_envio", lambda pool, lexico: [*range(200, 220), 1, *range(2, 61)])
+    elegidos, datos = rag.indices_por_tema("division mitosis", LARGO)
+    assert datos == {"similitud_maxima": None, "embebidos": 0} and set(elegidos) <= set(range(199, 231))
+
+
+def test_sin_cuota_ni_para_el_tema_no_gasta_en_fragmentos(monkeypatch):
+    llamadas = []
+
+    def embeber(textos, consulta=False):
+        llamadas.append(consulta)
+        raise RuntimeError("429 cuota")
+    monkeypatch.setattr(generacion, "embeber", embeber)
+    # Solo con palabras se busca en todo el documento
+    assert set(rag.indices_por_tema("mitosis", LARGO)[0]) <= set(range(199, 231))
+    assert llamadas == [True]
 
 
 def test_puntaje_lexico_ignora_acentos_y_palabras_vacias():

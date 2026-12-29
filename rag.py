@@ -209,7 +209,11 @@ VENTANA_RELEVANCIA = 0.10    # candidatos: los que quedan a esta distancia del f
 PISO_CANDIDATOS = 0.64       # ...y por encima de esto (lo que no trata del tema ronda 0.5 a 0.63)
 PESO_LEXICO = 0.08           # cuánto suma que las palabras del tema aparezcan tal cual
 LAMBDA_MMR = 0.7             # 1 = solo relevancia; menos = más variedad entre los elegidos
-MAX_FRAGMENTOS_TEMA = 300    # tope de fragmentos que se mandan a embeber (costo y tiempo)
+# Tope de fragmentos que se embeben por búsqueda. El nivel gratuito de Gemini da 30 000 tokens por minuto y
+# 1 000 textos por día: 80 fragmentos (unos 22 000 tokens) caben en un minuto y dejan unas 12 búsquedas al día.
+MAX_FRAGMENTOS_TEMA = 80
+MUESTRA_TEMA = 0.25          # parte del tope reservada para fragmentos que no mencionan el tema (sinónimos)
+LOTE_TEMA = 20               # se embebe en lotes: si la cuota corta a la mitad, sirven los que ya respondieron
 
 _PALABRAS_VACIAS = set("""
 a al algo ante como con contra cual cuando de del desde donde e el ella ellas ellos en entre era es esa ese eso
@@ -241,31 +245,78 @@ def puntaje_lexico(tema: str, fragmentos: list[str]) -> np.ndarray:
     return np.array([sum(p for t, p in pesos.items() if t in c) / total for c in conjuntos])
 
 
+def _repartidos(elementos: list[int], cuantos: int) -> list[int]:
+    """`cuantos` elementos tomados a intervalos parejos (todos, si no hay más)."""
+    if cuantos >= len(elementos):
+        return list(elementos)
+    return [elementos[int(j * len(elementos) / cuantos)] for j in range(cuantos)]
+
+
 def preseleccionar(lexico: np.ndarray, maximo: int = MAX_FRAGMENTOS_TEMA) -> list[int]:
     """
-    Si hay demasiados fragmentos para embeber: todos los que mencionan el tema (los de más puntaje primero)
-    y, con el espacio que quede, una muestra pareja del resto del documento.
+    Si hay demasiados fragmentos para embeber: los que más mencionan el tema y una muestra pareja del resto
+    (al menos MUESTRA_TEMA del tope). Los empates de puntaje se reparten por todo el documento: una palabra
+    muy común no debe llenar el cupo solo con las primeras páginas.
     """
     n = len(lexico)
     if n <= maximo:
         return list(range(n))
-    con_palabras = [int(i) for i in np.argsort(-lexico, kind="stable") if lexico[i] > 0][:maximo]
-    resto = [i for i in range(n) if i not in set(con_palabras)]
-    faltan = maximo - len(con_palabras)
-    muestra = [resto[int(j * len(resto) / faltan)] for j in range(faltan)] if faltan and resto else []
+    cupo = maximo - int(maximo * MUESTRA_TEMA)
+    con_palabras = []
+    for valor in sorted({float(v) for v in lexico if v > 0}, reverse=True):
+        con_palabras += _repartidos([i for i in range(n) if lexico[i] == valor], cupo - len(con_palabras))
+        if len(con_palabras) >= cupo:
+            break
+    elegidos = set(con_palabras)
+    muestra = _repartidos([i for i in range(n) if i not in elegidos], maximo - len(con_palabras))
     return sorted(con_palabras + muestra)
 
 
-def seleccionar_por_tema(puntaje: np.ndarray, embeddings: np.ndarray | None, k: int, piso: float = 0.0) -> list[int]:
+def orden_de_envio(pool: list[int], lexico: np.ndarray) -> list[int]:
     """
-    Índices (ordenados por posición) de hasta k fragmentos sobre el tema:
+    El pool en el orden en que conviene embeberlo, por si la cuota corta a la mitad: primero los que más
+    mencionan el tema; luego el resto intercalado, para que cualquier parte cubra todo el documento.
+    """
+    con_palabras = sorted((i for i in pool if lexico[i] > 0), key=lambda i: -lexico[i])
+    resto = [i for i in pool if lexico[i] <= 0]
+    return con_palabras + [i for salto in range(4) for i in resto[salto::4]]
+
+
+def embeber_por_lotes(textos: list[str], al_recibir=None) -> list[np.ndarray]:
+    """
+    Embeddings de `textos` en lotes de LOTE_TEMA. Si un lote falla, se detiene y devuelve los anteriores
+    (puede ser una lista más corta que `textos`, o vacía). `al_recibir(inicio, vectores)` se llama con cada
+    lote que responde, para guardarlo.
+    """
+    from generacion import embeber  # aquí: generacion crea el cliente de Gemini al importarse
+
+    vectores = []
+    for inicio in range(0, len(textos), LOTE_TEMA):
+        try:
+            lote = embeber(textos[inicio:inicio + LOTE_TEMA])
+        except Exception as e:
+            print(f"AVISO tema: Gemini respondió por {inicio} de {len(textos)} fragmentos ({e})")
+            break
+        if al_recibir:
+            al_recibir(inicio, lote)
+        vectores.extend(lote)
+    return vectores
+
+
+def seleccionar_por_tema(puntaje: np.ndarray, embeddings: np.ndarray | None, k: int, piso: float = 0.0,
+                         posiciones: list[int] | None = None, total: int | None = None) -> list[int]:
+    """
+    Posiciones en el documento (ordenadas) de hasta k fragmentos sobre el tema:
       1. candidatos: los que quedan a VENTANA_RELEVANCIA del mejor puntaje y no debajo de `piso`
          (el mejor siempre entra);
       2. MMR: se elige el más relevante y luego el que equilibre relevancia y diferencia con los ya elegidos
          (sin embeddings, solo por relevancia);
       3. cada elegido trae a sus vecinos (N-1 y N+1) para no cortar una explicación a la mitad.
+    Si `puntaje` es solo de una parte de los fragmentos, `posiciones` dice cuál es cada uno en el documento y
+    `total` cuántos hay: los vecinos son los del documento, aunque no tengan puntaje.
     """
-    n = len(puntaje)
+    if posiciones is None:
+        posiciones, total = list(range(len(puntaje))), len(puntaje)
     mejor = float(puntaje.max())
     corte = max(mejor - VENTANA_RELEVANCIA, min(piso, mejor))
     candidatos = [int(i) for i in np.argsort(-puntaje, kind="stable") if puntaje[i] >= corte]
@@ -279,8 +330,9 @@ def seleccionar_por_tema(puntaje: np.ndarray, embeddings: np.ndarray | None, k: 
             elegido = candidatos[0]
         candidatos.remove(elegido)
         semillas.append(elegido)
-        for j in (elegido, elegido - 1, elegido + 1):
-            if 0 <= j < n and len(incluidos) < k:
+        posicion = posiciones[elegido]
+        for j in (posicion, posicion - 1, posicion + 1):
+            if 0 <= j < total and len(incluidos) < k:
                 incluidos.add(j)
     return sorted(incluidos)
 
@@ -288,34 +340,48 @@ def seleccionar_por_tema(puntaje: np.ndarray, embeddings: np.ndarray | None, k: 
 def indices_por_tema(tema: str, fragmentos: list[str], k: int = MAX_FRAGMENTOS, embeber_pool=None) -> tuple[list[int], dict]:
     """
     Los fragmentos sobre `tema` (índices ordenados) y datos para el registro. Lanza TemaNoEncontrado.
-    `embeber_pool(indices)` da los embeddings de esos fragmentos (normalizados); por omisión se piden a
-    Gemini (los documentos analizados pasan uno con caché). Si Gemini no responde, solo palabras.
+    `embeber_pool(indices)` da los embeddings de esos fragmentos (normalizados y en ese orden); por omisión se
+    piden a Gemini (los documentos analizados pasan uno con caché). Puede devolver solo los primeros si la
+    cuota se acaba: con al menos un lote se sigue con esos. Si no, o si Gemini no responde, solo palabras.
     """
     from generacion import embeber  # aquí: generacion crea el cliente de Gemini al importarse
 
     lexico = puntaje_lexico(tema, fragmentos)
-    pool = preseleccionar(lexico)
+    pool = orden_de_envio(preseleccionar(lexico), lexico)
+    embeddings = similitud = None
     try:
-        embeddings = embeber_pool(pool) if embeber_pool else embeber([fragmentos[i] for i in pool])
-        similitud = embeddings @ embeber([tema], consulta=True)[0]
+        # Primero el tema: si no hay cuota ni para él, no se gasta en los fragmentos
+        consulta = embeber([tema], consulta=True)[0]
+        recibidos = embeber_pool(pool) if embeber_pool else embeber_por_lotes([fragmentos[i] for i in pool])
+        if len(recibidos) >= min(LOTE_TEMA, len(pool)):
+            embeddings = np.asarray(recibidos, dtype=float)
+            similitud = embeddings @ consulta
     except Exception as e:
-        print(f"AVISO tema: sin embeddings de Gemini ({e}); se usa solo la coincidencia de palabras")
+        print(f"AVISO tema: sin embeddings de Gemini ({e})")
         embeddings = similitud = None
-    lexico_pool = lexico[pool]
+    if similitud is not None and len(similitud) < len(pool):
+        pool = pool[:len(similitud)]
+        if similitud.max() < UMBRAL_TEMA:
+            similitud = None  # el tema puede estar en los que faltaron: que decidan las palabras
     if similitud is None:
-        encontrado = lexico_pool.max() > 0
-        puntaje = lexico_pool
+        print("AVISO tema: se usa solo la coincidencia de palabras")
+        # Las palabras no cuestan: se buscan en todo el documento, no solo en el pool
+        embeddings, pool = None, list(range(len(fragmentos)))
+        puntaje = lexico
+        encontrado = lexico.max() > 0
     else:
+        lexico_pool = lexico[pool]
         # Encontrado si algo se parece lo suficiente, o si todas sus palabras aparecen tal cual en un fragmento
         encontrado = similitud.max() >= UMBRAL_TEMA or lexico_pool.max() >= 0.999
         puntaje = similitud + PESO_LEXICO * lexico_pool
     if not encontrado:
         raise TemaNoEncontrado("El tema no parece estar en el documento"
                                " (o en las páginas elegidas). Revisa cómo lo escribiste o elige otras páginas.")
-    elegidos = seleccionar_por_tema(puntaje, embeddings, k, piso=0.0 if similitud is None else PISO_CANDIDATOS)
+    elegidos = seleccionar_por_tema(puntaje, embeddings, k, piso=0.0 if similitud is None else PISO_CANDIDATOS,
+                                    posiciones=pool, total=len(fragmentos))
     datos = {"similitud_maxima": None if similitud is None else round(float(similitud.max()), 3),
              "embebidos": len(pool) if similitud is not None else 0}
-    return [pool[i] for i in elegidos], datos
+    return elegidos, datos
 
 
 def pagina_de(posicion: int, inicios: list[int]) -> int:

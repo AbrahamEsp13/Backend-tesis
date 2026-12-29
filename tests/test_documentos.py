@@ -213,6 +213,29 @@ def test_tema_con_embeddings_guardados(cliente, registrar, ia, db):
     assert "mitosis" in ia["contextos"][-1]
 
 
+def test_la_cuota_se_acaba_y_el_siguiente_intento_sigue_desde_ahi(cliente, registrar, ia, db, monkeypatch):
+    docente, _ = registrar("docente", "docente")
+    documento_id = analizar(cliente, docente).json()["documento_id"]
+    monkeypatch.setattr(documentos.rag, "LOTE_TEMA", 5)
+    completo, enviados = generacion.embeber, []
+
+    def con_cuota(textos, consulta=False):
+        if not consulta:
+            if len(enviados) == 2:
+                raise RuntimeError("429 cuota")
+            enviados.append(len(textos))
+        return completo(textos, consulta)
+    monkeypatch.setattr(generacion, "embeber", con_cuota)
+    assert generar(cliente, docente, documento_id=documento_id, tema="mitosis").status_code == 200
+    assert db.query(EmbeddingFragmento).count() == 10  # los dos lotes que respondieron quedaron guardados
+    total = len(db.query(DocumentoAnalizado).one().fragmentos)
+    monkeypatch.setattr(generacion, "embeber", completo)
+    ia["embebidos"].clear()
+    assert generar(cliente, docente, documento_id=documento_id, tema="mitosis").status_code == 200
+    assert sum(n for n, consulta in ia["embebidos"] if not consulta) == total - 10
+    assert db.query(EmbeddingFragmento).count() == total
+
+
 def test_tema_dentro_de_capitulo_que_no_lo_tiene(cliente, registrar, ia):
     docente, _ = registrar("docente", "docente")
     documento_id = analizar(cliente, docente).json()["documento_id"]
