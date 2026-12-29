@@ -82,8 +82,8 @@ def leer_csv(ruta: Path, columnas: list[str]) -> list[dict]:
     return [f for f in filas if any(v.strip() for v in f.values())]
 
 
-def escribir_csvs(archivos: dict[Path, tuple[list[str], list[dict]]], respaldo: Path):
-    """Todos o ninguno: primero a temporales. Lo que cambia se copia antes a respaldo/."""
+def escribir_csvs(archivos: dict[Path, tuple[list[str], list[dict]]], respaldo: Path | None = None):
+    """Todos o ninguno: primero a temporales. Con `respaldo`, lo que cambia se copia antes a esa carpeta."""
     temporales = {}
     try:
         for ruta, (columnas, filas) in archivos.items():
@@ -99,7 +99,7 @@ def escribir_csvs(archivos: dict[Path, tuple[list[str], list[dict]]], respaldo: 
                     pass
         marca = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         for ruta, temporal in temporales.items():
-            if ruta.exists() and ruta.parent == respaldo.parent and ruta.read_bytes() != temporal.read_bytes():
+            if respaldo and ruta.exists() and ruta.parent == respaldo.parent and ruta.read_bytes() != temporal.read_bytes():
                 respaldo.mkdir(exist_ok=True)
                 (respaldo / f"{ruta.stem}_{marca}.csv").write_bytes(ruta.read_bytes())
             os.replace(temporal, ruta)
