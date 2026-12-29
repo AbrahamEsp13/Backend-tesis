@@ -121,7 +121,8 @@ def corregir_docente(intento_id: int, indice: int, datos: CorreccionDocente,
         "pregunta_id": preguntas[indice].get("id"),
     }
     # 5.7: si fue un examen impreso con una selección, solo cuentan las preguntas impresas
-    resultado = calificar(preguntas, respuestas, cortas, versiones.presentadas(intento.orden, cuestionario.preguntas_json or []))
+    resultado = calificar(preguntas, respuestas, cortas, versiones.presentadas(intento.orden, cuestionario.preguntas_json or []),
+                          cortas_actuales(preguntas, intento.ajustes))  # 6.8: conserva las revisiones aceptadas
     # Se guarda ya con las posiciones actuales (respuestas y cortas juntas, para que sigan cuadrando)
     intento.respuestas = respuestas
     intento.respuestas_cortas = cortas  # dict nuevo: SQLAlchemy detecta el cambio del JSON

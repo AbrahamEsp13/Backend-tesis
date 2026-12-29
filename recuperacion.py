@@ -15,7 +15,7 @@ import hashlib
 import os
 import secrets
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -81,8 +81,12 @@ def _vigente(token: str, db: Session) -> RestablecimientoPassword | None:
 
 
 @router.post("/recuperar")
-def recuperar(datos: SolicitudRecuperacion, tareas: BackgroundTasks, db: Session = Depends(get_db)):
+def recuperar(datos: SolicitudRecuperacion, tareas: BackgroundTasks, request: Request, db: Session = Depends(get_db)):
     from main import buscar_por_correo, normalizar_correo  # aquí: main importa este módulo
+    import limites
+    por_ip = [(limites.RECUPERAR_IP, limites.ip_cliente(request))]  # que no sirva para mandar correos a muchos
+    limites.exigir(db, por_ip)
+    limites.anotar(db, por_ip)
     usuario = buscar_por_correo(normalizar_correo(datos.correo), db)
     if usuario is None:
         return {"mensaje": MENSAJE_ENVIADO}

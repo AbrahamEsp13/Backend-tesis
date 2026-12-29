@@ -4,7 +4,7 @@ import sys
 import time
 import datetime
 from dotenv import load_dotenv
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Form
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 import bcrypt
 from typing import Literal
@@ -30,6 +30,12 @@ from identificadores import normalizar_preguntas, respuestas_a_ids, respuestas_p
 
 # --- CLASES (grupos) ---
 import clases
+import ajustes
+import push
+import logros
+import documentos
+import posicion
+import limites
 import reportes
 import valoraciones
 import resumen_docente
@@ -37,6 +43,9 @@ import practicas
 import tutor
 import repaso
 import guia
+import temas_debiles
+import notas
+import revisiones
 import configuracion
 import regeneracion
 import formatos
@@ -54,7 +63,7 @@ import versiones_impresas
 from auth import crear_token, usuario_actual, docente_actual, exigir_mismo_usuario, cuestionario_propio
 
 # --- RAG: recuperación (rag.py) y generación (generacion.py) ---
-from rag import construir_contexto, DocumentoSinTexto
+from rag import construir_contexto, DocumentoSinTexto, RangoInvalido, TemaNoEncontrado, MAX_TEMA
 from generacion import generar_preguntas, agregar_fuentes, RespuestaInvalida, COMPLEJIDAD_PREDETERMINADA, tipos_validos
 
 Complejidad = Literal["basico", "equilibrado", "avanzado"]
@@ -133,6 +142,10 @@ app.add_middleware(
 )
 
 app.include_router(clases.router)
+app.include_router(ajustes.router)
+app.include_router(push.router)
+app.include_router(logros.router)
+app.include_router(documentos.router)
 app.include_router(reportes.router)
 app.include_router(valoraciones.router)
 app.include_router(resumen_docente.router)
@@ -140,6 +153,9 @@ app.include_router(practicas.router)
 app.include_router(tutor.router)
 app.include_router(repaso.router)
 app.include_router(guia.router)
+app.include_router(temas_debiles.router)
+app.include_router(notas.router)
+app.include_router(revisiones.router)
 app.include_router(configuracion.router)
 app.include_router(regeneracion.router)
 app.include_router(formatos.router)
@@ -199,22 +215,57 @@ def usuario_a_dict(usuario: Usuario) -> dict:
         "correo_notificaciones": usuario.correo_notificaciones is not False,  # 4.8 (None = sí)
     }
 
-MAX_TAMANO_PDF = 25 * 1024 * 1024  # 25 MB (el mismo límite que muestra el frontend)
 
 # Es "def" y no "async def": FastAPI lo ejecuta en un hilo aparte, así la lectura del PDF,
 # los embeddings y la llamada a Gemini (que tardan segundos) no bloquean al resto de usuarios.
+def dentro_del_rango(preguntas: list[dict], inicio: int, fin: int, paginas: set[int] | None = None) -> list[dict]:
+    """
+    Documentos largos 1.3: descarta las preguntas cuya fuente cae fuera de las páginas elegidas.
+    El contexto ya sale solo de ese rango; esto es una red de seguridad. Las preguntas sin fuente se quedan
+    (no se sabe de dónde salieron, pero solo pudieron salir del contexto).
+    Con `paginas` (documento analizado: capítulos o rango) basta con que la fuente EMPIECE en una de ellas:
+    los fragmentos de todo el documento pueden terminar en la página siguiente.
+    """
+    if paginas is not None:
+        validas = [p for p in preguntas if "fuente" not in p or p["fuente"].get("pagina") in paginas]
+    else:
+        validas = [p for p in preguntas if "fuente" not in p
+                   or inicio <= p["fuente"].get("pagina", inicio) and p["fuente"].get("pagina_fin", fin) <= fin]
+    if len(validas) < len(preguntas):
+        print(f"AVISO rango: {len(preguntas) - len(validas)} preguntas descartadas por citar páginas fuera de {inicio} a {fin}")
+    return validas
+
+
 @app.post("/api/generar-cuestionario")
 def generar_cuestionario(
-    archivo: UploadFile = File(...),
+    # El PDF, o el id de un documento ya analizado (fase 3, POST /api/documentos): uno de los dos
+    archivo: UploadFile | None = File(None),
+    documento_id: str | None = Form(None, max_length=64),
+    # Fase 3: índices de capítulos del documento analizado, separados por comas
+    capitulos: str | None = Form(None, max_length=500),
     num_preguntas: int = Form(5, ge=1, le=15),
     nombre_examen: str = Form(...),
     materia: str = Form(...),
     complejidad: Complejidad = Form(COMPLEJIDAD_PREDETERMINADA),
     # 4.2: tipos de pregunta separados por comas: opcion_multiple, verdadero_falso, respuesta_corta
     tipos: str = Form("opcion_multiple"),
+    # Documentos largos (fase 1): solo estas páginas del PDF, ambas incluidas. Cualquiera puede faltar.
+    pagina_inicio: int | None = Form(None, ge=1, le=100000),
+    pagina_fin: int | None = Form(None, ge=1, le=100000),
+    # Fase 2: tema o enfoque (opcional). Sin él, preguntas de todo el documento o del rango.
+    tema: str | None = Form(None, max_length=MAX_TEMA),
     usuario: Usuario = Depends(docente_actual),
     db: Session = Depends(get_db)
 ):
+    if pagina_inicio and pagina_fin and pagina_fin < pagina_inicio:
+        raise HTTPException(status_code=422, detail="La página final debe ser igual o mayor que la inicial.")
+    if (archivo is None) == (not documento_id):
+        raise HTTPException(status_code=422, detail="Sube un PDF o elige un documento ya analizado (uno de los dos).")
+    if capitulos and not documento_id:
+        raise HTTPException(status_code=422, detail="Los capítulos solo se pueden elegir de un documento analizado.")
+    if capitulos and (pagina_inicio or pagina_fin):
+        raise HTTPException(status_code=422, detail="Elige capítulos o un rango de páginas, no ambos.")
+
     # --- 1. CRÉDITOS (regeneración perezosa y saldo) ---
     regenerar_creditos(usuario, db)
     if usuario.creditos_disponibles <= 0:
@@ -223,27 +274,39 @@ def generar_cuestionario(
             detail="Has agotado tus créditos de IA. Por favor, espera a la medianoche para que tu saldo se regenere automáticamente."
         )
 
-    # --- 2. VALIDACIÓN DEL ARCHIVO (en memoria, sin archivos temporales) ---
-    contenido = archivo.file.read(MAX_TAMANO_PDF + 1)
-    if len(contenido) > MAX_TAMANO_PDF:
-        raise HTTPException(status_code=413, detail="El PDF supera el límite de 25 MB.")
-    if not (archivo.filename or "").lower().endswith(".pdf") or not contenido.startswith(b"%PDF"):
-        raise HTTPException(status_code=400, detail="El archivo debe ser un PDF válido.")
-
-    # --- 3. RECUPERACIÓN (RAG por cobertura) ---
+    # --- 2 y 3. DOCUMENTO Y RECUPERACIÓN (fragmentos por cobertura o por tema) ---
+    paginas_elegidas, titulos_capitulos = None, []
     try:
-        recuperado = construir_contexto(contenido)
+        if documento_id:
+            documento = documentos.documento_de(db, documento_id, usuario, listo=True)
+            nombre_documento = documento.nombre_archivo
+            paginas_elegidas, titulos_capitulos = documentos.paginas_de_seleccion(documento, capitulos, pagina_inicio, pagina_fin)
+            recuperado = documentos.contexto_de_documento(db, documento, paginas_elegidas, tema)
+        else:
+            contenido = documentos.leer_pdf_subido(archivo)  # en memoria, sin archivos temporales
+            nombre_documento = archivo.filename
+            recuperado = construir_contexto(contenido, pagina_inicio, pagina_fin, tema)
+    except HTTPException:
+        raise
+    except (RangoInvalido, TemaNoEncontrado) as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except DocumentoSinTexto as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         print(f"ERROR al leer el PDF: {e}")
         raise HTTPException(status_code=400, detail="No se pudo leer el PDF. Verifica que no esté dañado o protegido.")
-    print(f"INFO RAG: {recuperado['fragmentos_usados']} de {recuperado['fragmentos_totales']} fragmentos seleccionados por cobertura")
+    print(f"INFO RAG: {recuperado['fragmentos_usados']} de {recuperado['fragmentos_totales']} fragmentos ({recuperado.get('seleccion')}, "
+          f"{recuperado.get('fragmentos_ruido', 0)} de ruido descartados; páginas {recuperado['pagina_inicio']} a "
+          f"{recuperado['pagina_fin']} de {recuperado['paginas_totales']})")
 
     # --- 4. GENERACIÓN (Gemini) Y VALIDACIÓN ---
     try:
-        preguntas = generar_preguntas(recuperado["contexto"], num_preguntas, complejidad, tipos=tipos_validos(tipos.split(",")))
+        preguntas = generar_preguntas(recuperado["contexto"], num_preguntas, complejidad,
+                                      tipos=tipos_validos(tipos.split(",")), tema=recuperado.get("tema"))
         preguntas = normalizar_preguntas(agregar_fuentes(preguntas, recuperado.get("fragmentos", [])))
+        preguntas = dentro_del_rango(preguntas, recuperado["pagina_inicio"], recuperado["pagina_fin"], paginas_elegidas)
+        if not preguntas:
+            raise RespuestaInvalida("La IA no generó preguntas sobre las páginas elegidas. Intenta de nuevo.")
         print(f"INFO fuentes: {sum('fuente' in p for p in preguntas)} de {len(preguntas)} preguntas con cita al documento")
     except RespuestaInvalida as e:
         raise HTTPException(status_code=502, detail=str(e))
@@ -257,7 +320,7 @@ def generar_cuestionario(
         try:
             nuevo_registro = Cuestionario(
                 nombre_examen=nombre_examen,
-                nombre_documento=archivo.filename,
+                nombre_documento=nombre_documento,
                 materia=materia,
                 preguntas_json=preguntas,
                 usuario_id=usuario.id,
@@ -288,6 +351,11 @@ def generar_cuestionario(
         "preguntas_generadas": len(preguntas),
         "fragmentos_totales": recuperado["fragmentos_totales"],
         "fragmentos_usados": recuperado["fragmentos_usados"],
+        "pagina_inicio": recuperado["pagina_inicio"],
+        "pagina_fin": recuperado["pagina_fin"],
+        "paginas_totales": recuperado["paginas_totales"],
+        "tema": recuperado.get("tema"),
+        "capitulos": titulos_capitulos,
     }
 
 
@@ -369,12 +437,15 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
                 practicas.borrar_practicas(db, cuestionario_ids=ids)
                 tutor.borrar_conversaciones(db, cuestionario_ids=ids)
                 repaso.borrar_tarjetas(db, cuestionario_ids=ids)
+                notas.borrar_notas(db, cuestionario_ids=ids)
+                revisiones.borrar_solicitudes(db, cuestionario_ids=ids)
                 configuracion.borrar_inicios(db, cuestionario_ids=ids)
                 clases.borrar_asignaciones_de_cuestionarios(ids, db)
                 comunidad.borrar_valoraciones(db, cuestionario_ids=ids)
                 notificaciones.borrar_notificaciones(db, cuestionario_ids=ids)
                 db.query(Cuestionario).filter(Cuestionario.id.in_(ids)).delete(synchronize_session=False)
             clases.borrar_clases_de_docente(usuario.id, db)
+            ajustes.borrar_ajustes(db, docente_id=usuario.id)
             formatos.borrar_formatos(db, usuario.id)
             comunidad.borrar_valoraciones(db, docente_id=usuario.id)
         else:
@@ -383,10 +454,16 @@ def eliminar_cuenta(usuario_id: int, datos: ConfirmarPassword, usuario: Usuario 
             practicas.borrar_practicas(db, estudiante_id=usuario.id)
             tutor.borrar_conversaciones(db, estudiante_id=usuario.id)
             repaso.borrar_tarjetas(db, estudiante_id=usuario.id)
+            logros.borrar_dias(db, usuario.id)  # 6.12
+            notas.borrar_notas(db, estudiante_id=usuario.id)
+            revisiones.borrar_solicitudes(db, estudiante_id=usuario.id)
             configuracion.borrar_inicios(db, estudiante_id=usuario.id)
             clases.borrar_membresias_de_estudiante(usuario.id, db)
+            ajustes.borrar_ajustes(db, estudiante_id=usuario.id)
         recuperacion.borrar_restablecimientos(db, usuario.id)
         notificaciones.borrar_notificaciones(db, usuario_id=usuario.id)
+        push.borrar_suscripciones(db, usuario.id)  # 6.11
+        documentos.borrar_de_usuario(db, usuario.id)  # documentos largos, fase 3
         db.delete(usuario)
         db.commit()
     except Exception as e:
@@ -411,11 +488,15 @@ def obtener_historial(usuario: Usuario = Depends(usuario_actual), db: Session = 
             # El estudiante no recibe la clave ni la justificación: la corrección llega al entregar
             configuracion.entregar_vencidos(db, estudiante_id=usuario.id)
             ahora = ahora_utc()
+            visibles = clases.cuestionarios_visibles(usuario.id, db)
+            # 6.10: los ajustes que le asignó cada docente (p. ej. tiempo extra para mostrar su tiempo real)
+            mis_ajustes = {d: ajustes.ajustes_de(d, usuario.id, db) for d in {c.usuario_id for c, _ in visibles}}
             historial = [
                 {**cuestionario_para_estudiante(c), "clases": nombres_clases,
                  # Intentos, cierre y si puede iniciar (4.1)
-                 "mi_estado": configuracion.estado_estudiante(c, usuario.id, db, ahora)}
-                for c, nombres_clases in clases.cuestionarios_visibles(usuario.id, db)
+                 "mi_estado": configuracion.estado_estudiante(c, usuario.id, db, ahora),
+                 "mis_ajustes": mis_ajustes[c.usuario_id]}
+                for c, nombres_clases in visibles
             ]
         else:
             historial = db.query(Cuestionario).filter(Cuestionario.usuario_id == usuario.id).order_by(Cuestionario.id.desc()).all()
@@ -455,6 +536,8 @@ def eliminar_cuestionario(cuestionario_id: int, usuario: Usuario = Depends(docen
     practicas.borrar_practicas(db, cuestionario_ids=[cuestionario.id])
     tutor.borrar_conversaciones(db, cuestionario_ids=[cuestionario.id])
     repaso.borrar_tarjetas(db, cuestionario_ids=[cuestionario.id])
+    notas.borrar_notas(db, cuestionario_ids=[cuestionario.id])
+    revisiones.borrar_solicitudes(db, cuestionario_ids=[cuestionario.id])
     configuracion.borrar_inicios(db, cuestionario_ids=[cuestionario.id])
     clases.borrar_asignaciones_de_cuestionarios([cuestionario.id], db)
     comunidad.borrar_valoraciones(db, cuestionario_ids=[cuestionario.id])
@@ -517,6 +600,7 @@ def intento_a_dict(intento: Intento, preguntas: list, con_correccion: bool = Tru
     """
     respuestas, seguridad = respuestas_para_mostrar(preguntas, intento.respuestas, intento.seguridad, intento.respuestas_cortas)
     cortas = identificadores.cortas_actuales(preguntas, intento.respuestas_cortas)
+    ajustes = identificadores.cortas_actuales(preguntas, intento.ajustes)  # 6.8: revisiones aceptadas
     return {
         "id": intento.id,
         "cuestionario_id": intento.cuestionario_id,
@@ -533,6 +617,8 @@ def intento_a_dict(intento: Intento, preguntas: list, con_correccion: bool = Tru
         "en_papel": bool(intento.en_papel),
         # 4.2: { "<índice>": {texto, puntaje, comentario, estado} } de las respuestas cortas
         "respuestas_cortas": cortas if con_correccion else respuestas_cortas.sin_correccion(cortas),
+        # 6.8: { "<índice>": {puntaje} } de las revisiones que aceptó el docente (las preguntas de opción)
+        "ajustes": {k: {"puntaje": v.get("puntaje")} for k, v in ajustes.items()} if con_correccion else {},
         # 2.6: orden en que vio preguntas y opciones (None = el original), ajustado a las preguntas actuales
         "orden": versiones.normalizar_orden(intento.orden, preguntas) if intento.orden else None,
     }
@@ -662,6 +748,8 @@ def revisar_intento(intento_id: int, usuario: Usuario = Depends(usuario_actual),
         "respuestas_visibles": visibles,
         # Preguntas de este examen que el estudiante del intento ya reportó
         "preguntas_reportadas": reportes.preguntas_reportadas(intento.estudiante_id, cuestionario.id, db),
+        # 6.13: su posición anónima en el grupo (solo el estudiante; None si el docente no la activó)
+        "posicion": None if es_docente else posicion.posicion(cuestionario, intento.estudiante_id, db, ahora_utc()),
     }
 
 @app.get("/api/cuestionarios/{cuestionario_id}/intentos")
@@ -674,7 +762,7 @@ def listar_intentos(cuestionario_id: int, usuario: Usuario = Depends(docente_act
     cuestionario = cuestionario_propio(cuestionario_id, usuario, db)
     configuracion.entregar_vencidos(db, cuestionario_ids=[cuestionario.id])
     # 4.8: al ver los resultados, el aviso de entregas nuevas de este examen ya cumplió
-    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, ("entregas",))
+    notificaciones.marcar_leidas_examen(db, usuario.id, cuestionario.id, ("entregas",))  # las de revisiones, al abrirlas (6.8)
     filas = db.query(Intento, Usuario.nombre, Usuario.correo) \
         .join(Usuario, Intento.estudiante_id == Usuario.id) \
         .filter(Intento.cuestionario_id == cuestionario.id) \
@@ -708,7 +796,11 @@ def salud():
     return {"ok": True}
 
 @app.post("/api/auth/register")
-def registrar_usuario(datos: RegistroUsuario, db: Session = Depends(get_db)):
+def registrar_usuario(datos: RegistroUsuario, request: Request, db: Session = Depends(get_db)):
+    # Cada intento cuenta (también los rechazados: así no sirve para averiguar qué correos existen)
+    por_ip = [(limites.REGISTRO_IP, limites.ip_cliente(request))]
+    limites.exigir(db, por_ip)
+    limites.anotar(db, por_ip)
     nombre = datos.nombre.strip()
     correo = normalizar_correo(datos.correo)
     if not nombre:
@@ -733,15 +825,24 @@ def registrar_usuario(datos: RegistroUsuario, db: Session = Depends(get_db)):
     return {"mensaje": "Usuario registrado exitosamente", "rol": nuevo_usuario.rol}
 
 @app.post("/api/auth/login")
-def iniciar_sesion(datos: LoginUsuario, db: Session = Depends(get_db)):
-    usuario = buscar_por_correo(normalizar_correo(datos.correo), db)
+def iniciar_sesion(datos: LoginUsuario, request: Request, db: Session = Depends(get_db)):
+    correo = normalizar_correo(datos.correo)
+    ip = limites.ip_cliente(request)
+    # Límite de intentos fallidos: por cuenta en esta IP, por cuenta y por IP. Se revisa antes de
+    # comprobar la contraseña y vale igual para correos que no existen (no revela cuáles hay).
+    fallos = [(limites.LOGIN_CUENTA_IP, f"{correo}|{ip}"), (limites.LOGIN_CUENTA, correo), (limites.LOGIN_IP, ip)]
+    limites.exigir(db, fallos)
+    usuario = buscar_por_correo(correo, db)
     # Mismo mensaje (y un bcrypt de igual costo) exista o no el correo: así la respuesta
     # no revela qué correos están registrados.
     if usuario is None:
         bcrypt.checkpw(datos.password.encode('utf-8'), HASH_FICTICIO)
+        limites.anotar(db, fallos)
         raise HTTPException(status_code=401, detail=CREDENCIALES_INVALIDAS)
     if not verificar_password(datos.password, usuario):
+        limites.anotar(db, fallos)
         raise HTTPException(status_code=401, detail=CREDENCIALES_INVALIDAS)
+    limites.limpiar(db, limites.LOGIN_CUENTA_IP, f"{correo}|{ip}")
 
     regenerar_creditos(usuario, db)
     return {

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from auth import docente_actual
 import configuracion
+import revisiones
 from database import Clase, ClaseCuestionario, ClaseEstudiante, Cuestionario, Intento, Reporte, Usuario, ahora_utc, get_db
 
 router = APIRouter(tags=["inicio"])
@@ -200,6 +201,12 @@ def resumen_docente(usuario: Usuario = Depends(docente_actual), db: Session = De
         "publicados_sin_clase": [examen_corto(c) for c in cuestionarios if c.publicado and c.id not in asignados],
         "clases": [{"id": c.id, "nombre": c.nombre, "codigo": c.codigo, **datos_clases[c.id]} for c in clases],
         "reportes": reportes,
+        # 6.8: solicitudes de revisión de calificación sin responder, por examen
+        "revisiones": sorted(
+            ({"cuestionario_id": c, "nombre_examen": _nombre(por_id[c]), "pendientes": n}
+             for c, n in revisiones.pendientes_por_examen(usuario.id, db).items() if c in por_id),
+            key=lambda r: -r["pendientes"],
+        ),
         "total_examenes": len(cuestionarios),
         **_seguimiento(cuestionarios, clases, db),
     }

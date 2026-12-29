@@ -3,12 +3,18 @@
 Uso (con la DATABASE_URL del .env):
     python exportar_valoraciones.py                  # resumen por complejidad en la consola
     python exportar_valoraciones.py preguntas.csv    # además, una fila por pregunta generada
+    python exportar_valoraciones.py preguntas.csv --examenes 12,15,18    # solo esos exámenes
+    python exportar_valoraciones.py --examenes 12,15 --textos textos.csv # enunciado, opciones, clave y fragmento
+
+El id de un examen es el número de su dirección (/app/resultados/12). --textos es para armar la hoja de los
+expertos (analisis/expertos.py) y exige --examenes: así no salen las preguntas de otros docentes.
 
 El CSV no incluye nombres ni correos: solo ids de examen, complejidad y datos de cada pregunta.
 """
+import argparse
 import csv
-import sys
 
+from calificacion import OPCION_MULTIPLE, tipo_de
 from database import Cuestionario, SessionLocal
 from valoraciones import SIN_COMPLEJIDAD, es_generada, estadisticas
 
@@ -50,16 +56,62 @@ def exportar_csv(cuestionarios, ruta: str):
     print(f"\nCSV guardado en {ruta}")
 
 
-def main():
+def exportar_textos(cuestionarios, ruta: str):
+    """Lo que un experto necesita para calificar cada pregunta de opción múltiple generada."""
+    omitidas = 0
+    with open(ruta, "w", newline="", encoding="utf-8-sig") as archivo:
+        escritor = csv.writer(archivo)
+        escritor.writerow(["cuestionario_id", "pregunta", "complejidad", "documento", "enunciado", "opcion_a", "opcion_b",
+                           "opcion_c", "opcion_d", "clave", "pagina", "cita", "fragmento"])
+        for c in cuestionarios:
+            for indice, p in enumerate(c.preguntas_json or []):
+                if not isinstance(p, dict) or not es_generada(p):
+                    continue
+                opciones = p.get("opciones") or []
+                if tipo_de(p) != OPCION_MULTIPLE or len(opciones) != 4 or p.get("respuesta_correcta") not in opciones:
+                    omitidas += 1
+                    continue
+                fuente = p.get("fuente") or {}
+                escritor.writerow([
+                    c.id, indice, c.complejidad or SIN_COMPLEJIDAD, c.nombre_documento, p.get("pregunta"), *opciones,
+                    "ABCD"[opciones.index(p["respuesta_correcta"])], fuente.get("pagina") or "",
+                    fuente.get("texto") if fuente.get("literal") else "", fuente.get("fragmento") or fuente.get("texto") or "",
+                ])
+    print(f"\nTextos guardados en {ruta}" + (f" ({omitidas} preguntas omitidas: no son de opción múltiple con 4 opciones)" if omitidas else ""))
+
+
+def ids_de_examenes(texto: str) -> list[int]:
+    try:
+        return sorted({int(parte) for parte in texto.split(",") if parte.strip()})
+    except ValueError:
+        raise argparse.ArgumentTypeError("deben ser números separados por comas, por ejemplo 12,15,18")
+
+
+def main(argumentos=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("csv", nargs="?", help="CSV con una fila por pregunta generada")
+    parser.add_argument("--examenes", type=ids_de_examenes, help="ids separados por comas (sin esto, todos)")
+    parser.add_argument("--textos", help="CSV con los textos de las preguntas, para los expertos")
+    args = parser.parse_args(argumentos)
+    if args.textos and not args.examenes:
+        parser.error("--textos necesita --examenes")
     sesion = SessionLocal()
     try:
-        cuestionarios = sesion.query(Cuestionario).all()
+        consulta = sesion.query(Cuestionario)
+        if args.examenes:
+            consulta = consulta.filter(Cuestionario.id.in_(args.examenes))
+        cuestionarios = consulta.order_by(Cuestionario.id).all()
+        faltan = set(args.examenes or []) - {c.id for c in cuestionarios}
+        if faltan:
+            parser.error(f"no existen los exámenes {', '.join(map(str, sorted(faltan)))}")
         resumen = estadisticas(cuestionarios)
         imprimir("TOTAL", resumen["total"])
         for complejidad, datos in sorted(resumen["por_complejidad"].items()):
             imprimir(complejidad, datos)
-        if len(sys.argv) > 1:
-            exportar_csv(cuestionarios, sys.argv[1])
+        if args.csv:
+            exportar_csv(cuestionarios, args.csv)
+        if args.textos:
+            exportar_textos(cuestionarios, args.textos)
     finally:
         sesion.close()
 

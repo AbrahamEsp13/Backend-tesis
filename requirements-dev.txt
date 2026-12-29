@@ -1,4 +1,4 @@
 # Dependencias para desarrollo y pruebas (además de requirements.txt)
 -r requirements.txt
-pytest>=8,<9
+pytest>=9.0.3,<10
 httpx

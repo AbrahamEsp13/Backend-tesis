@@ -49,11 +49,18 @@ class RespuestaCortaPractica(BaseModel):
 
 # ---------- Lógica (sin FastAPI, para probarla directo) ----------
 
-def preguntas_falladas(preguntas: list, respuestas: dict, cortas: dict | None = None) -> list[int]:
-    """Índices de las preguntas mal respondidas o sin responder (las cortas, si no valieron completo)."""
+def preguntas_falladas(preguntas: list, respuestas: dict, cortas: dict | None = None, ajustes: dict | None = None) -> list[int]:
+    """
+    Índices de las preguntas mal respondidas o sin responder (las cortas, si no valieron completo).
+    6.8: una revisión aceptada con el puntaje completo ya no es un error.
+    """
     cortas = cortas or {}
+    ajustes = ajustes or {}
 
     def fallada(i, p):
+        ajuste = ajustes.get(str(i))
+        if ajuste and ajuste.get("puntaje") is not None:
+            return float(ajuste["puntaje"]) < 1
         if es_respuesta_corta(p):
             return float((cortas.get(str(i)) or {}).get("puntaje") or 0) < 1
         return respuestas.get(str(i)) != p.get("respuesta_correcta")
@@ -198,7 +205,8 @@ def crear_practica(intento_id: int, usuario: Usuario = Depends(usuario_actual), 
     preguntas = versiones.preguntas_efectivas(cuestionario.preguntas_json or [], intento.orden)
     # Los ids guardados, traducidos a los textos actuales (4.6): se comparan con respuesta_correcta
     respuestas, _ = respuestas_para_mostrar(preguntas, intento.respuestas, cortas=intento.respuestas_cortas)
-    falladas = preguntas_falladas(preguntas, respuestas, cortas_actuales(preguntas, intento.respuestas_cortas))
+    falladas = preguntas_falladas(preguntas, respuestas, cortas_actuales(preguntas, intento.respuestas_cortas),
+                                  cortas_actuales(preguntas, intento.ajustes))
     presentadas = versiones.presentadas(intento.orden, preguntas)  # 5.7: las no impresas no son errores
     if presentadas is not None:
         falladas = [i for i in falladas if i in presentadas]

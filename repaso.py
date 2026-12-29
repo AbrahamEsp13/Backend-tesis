@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 import configuracion
+import notas
 import versiones
 from auth import usuario_actual
 from avisos_correo import zona_horaria
@@ -79,7 +80,8 @@ def _preguntas_del_intento(cuestionario: Cuestionario, intento: Intento, db: Ses
 
 def _falladas(preguntas: list, intento: Intento) -> list[int]:
     respuestas, _ = respuestas_para_mostrar(preguntas, intento.respuestas, cortas=intento.respuestas_cortas)
-    falladas = preguntas_falladas(preguntas, respuestas, cortas_actuales(preguntas, intento.respuestas_cortas))
+    falladas = preguntas_falladas(preguntas, respuestas, cortas_actuales(preguntas, intento.respuestas_cortas),
+                                  cortas_actuales(preguntas, intento.ajustes))
     presentadas = versiones.presentadas(intento.orden, preguntas)  # 5.7: las no impresas no son errores
     return [i for i in falladas if presentadas is None or i in presentadas]
 
@@ -185,6 +187,7 @@ def tarjetas_de_hoy(usuario: Usuario = Depends(usuario_actual), db: Session = De
     pendientes = [t for t in _activas(usuario.id, ahora, db) if t.proxima <= ahora]
     cuestionarios = {c.id: c for c in db.query(Cuestionario).filter(Cuestionario.id.in_({t.cuestionario_id for t in pendientes}))} if pendientes else {}
     intentos = {i.id: i for i in db.query(Intento).filter(Intento.id.in_({t.intento_id for t in pendientes}))} if pendientes else {}
+    notas_por_examen = {c: notas.notas_de(usuario.id, c, db) for c in cuestionarios}  # 6.7: su nota, si escribió una
     resultado, huerfanas = [], []
     for tarjeta in pendientes:
         if len(resultado) >= MAX_POR_SESION:
@@ -202,6 +205,7 @@ def tarjetas_de_hoy(usuario: Usuario = Depends(usuario_actual), db: Session = De
             "examen": cuestionario.nombre_examen or cuestionario.nombre_documento,
             "materia": cuestionario.materia,
             "pregunta": {campo: pregunta[campo] for campo in CAMPOS_PREGUNTA if campo in pregunta},
+            "nota": nota.texto if (nota := notas_por_examen.get(cuestionario.id, {}).get(tarjeta.pregunta_id)) else None,
         })
     for tarjeta in huerfanas:
         db.delete(tarjeta)
@@ -221,8 +225,11 @@ def repasar(tarjeta_id: int, datos: ResultadoRepaso, usuario: Usuario = Depends(
     if tarjeta.fecha_dominada is not None or tarjeta.proxima > ahora:
         raise HTTPException(status_code=409, detail="Esta tarjeta todavía no toca repasarla.")
     aplicar_resultado(tarjeta, datos.resultado == "bien", ahora)
+    import logros  # aquí: logros importa este módulo
+    logros.registrar_dia(db, usuario.id, ahora)  # 6.12: cuenta para la racha
     db.commit()
     return {
+        "racha": logros.racha_de(usuario.id, db, ahora),
         "tarjeta": {"id": tarjeta.id, "etapa": tarjeta.etapa, "dominada": tarjeta.fecha_dominada is not None,
                     "proxima": None if tarjeta.fecha_dominada else tarjeta.proxima,
                     "dias": None if tarjeta.fecha_dominada else (dia_local(tarjeta.proxima) - dia_local(ahora)).days},

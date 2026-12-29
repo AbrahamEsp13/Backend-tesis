@@ -184,3 +184,31 @@ def test_decidir_numero():
     assert lh.decidir_numero(uno(0), uno(0)) == {"numero": None, "estado": "dudosa"}
     doble = [0.9 if i in (1, 4) else 0.0 for i in range(10)]
     assert lh.decidir_numero(uno(1), doble)["estado"] == "multiple"
+
+
+@pytest.mark.parametrize("semilla", [33, 73, 185])  # con estas, el lector anterior devolvía respuestas falsas
+def test_los_circulos_con_lapiz_no_se_confunden_con_las_marcas(semilla):
+    """Antes, algunas fotos inclinadas se enderezaban con círculos rellenos como esquinas y se leían respuestas falsas."""
+    rng = np.random.default_rng(semilla)
+    marcadas = {i: int(rng.integers(4)) for i in range(20)}
+    foto = fotografiar(dibujar_hoja([4] * 20, marcadas, lapiz=True, numero=24), angulo=float(rng.uniform(-10, 10)),
+                       perspectiva=float(rng.uniform(0.03, 0.12)), semilla=semilla)
+    try:
+        leida = indices(lh.leer_hoja(foto, [4] * 20, con_vista=False))
+    except lh.HojaIlegible:
+        return  # pedir otra foto es correcto; inventar respuestas, no
+    assert leida == list(marcadas.values())
+
+
+def test_cuadrilateros_que_no_son_la_hoja(monkeypatch):
+    """Candidatos con proporciones parecidas pero tamaños imposibles: ilegible, no una lectura falsa."""
+    def con(*candidatos):
+        monkeypatch.setattr(lh, "_candidatos", lambda binaria: [{"centro": c, "area": a} for c, a in candidatos])
+        return lh.buscar_marcas(None, 172 / 187)
+    hoja = [(100, 100), (788, 100), (788, 848), (100, 848)]
+    assert con(*zip(hoja, (1296, 784, 784, 784))).tolist() == [list(p) for p in hoja]
+    for areas in ((1296, 320, 320, 320), (1296, 784, 784, 400), (6000, 3600, 3600, 3600)):
+        with pytest.raises(lh.HojaIlegible):
+            con(*zip(hoja, areas))
+    with pytest.raises(lh.HojaIlegible):  # hundido
+        con(*zip([(1001, 594), (771, 917), (310, 1133), (696, 872)], (1296, 784, 784, 784)))

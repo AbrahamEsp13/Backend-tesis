@@ -50,6 +50,9 @@ Cubren autenticación, CORS, cuenta, clases, intentos y calificación, generaci�
 | `AVISOS_CORREO_MINUTOS` | No | Cada cuántos minutos se mandan los avisos por correo (por omisión 5; `0` desactiva la tarea). |
 | `ZONA_HORARIA` | No | Zona para las fechas de los correos (por omisión `America/Mexico_City`). |
 | `CRON_TOKEN` | No | Si el hosting duerme el servidor, un cron externo puede llamar `POST /api/notificaciones/procesar` con el encabezado `X-Cron-Token: <CRON_TOKEN>` (16 caracteres o más). Sin la variable, ese endpoint no existe. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | No | Avisos en el celular o la computadora aunque QuizAI no esté abierto (6.11). Se generan con `python generar_claves_push.py`. Sin ellas, la opción no aparece. Si se cambian, cada dispositivo debe volver a activar los avisos. |
+| `VAPID_CONTACTO` | No | Contacto que se envía a los servicios de avisos (`mailto:...` o `https:...`). Por omisión, la dirección del frontend si es https. |
+| `IP_CLIENTE` | No | Cómo se obtiene la IP del cliente para el límite de intentos. Por omisión, la última dirección de `X-Forwarded-For` (servidor detrás del proxy del hosting). Con `directo`, la de la conexión (servidor sin proxy). |
 
 El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 
@@ -77,12 +80,18 @@ El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 | `avisos_correo.py` | Avisos por correo: tarea periódica que manda las notificaciones sin leer (un correo por usuario). |
 | `banco.py` | Banco de preguntas: las preguntas de todos los exámenes del docente y crear uno nuevo con ellas. |
 | `valoraciones.py` | Calidad del generador: el docente valora cada pregunta generada; estadísticas por complejidad. |
+| `limites.py` | Límite de intentos: inicios de sesión fallidos, registros, recuperaciones y códigos de clase equivocados (429 con `Retry-After`; claves guardadas como hash). |
 | `auth.py` | Tokens JWT y dependencias `usuario_actual` / `docente_actual`. |
 | `database.py` | Modelos de SQLAlchemy y migración de columnas al arrancar. |
+| `documentos.py` | Documentos largos (fase 3): analizar el PDF una vez (páginas, capítulos de los marcadores o detectados por Gemini, fragmentos), guardarlo 24 horas y generar por capítulos, páginas o tema con los embeddings guardados. |
 | `rag.py` | Recuperación: extrae el texto del PDF, selecciona fragmentos por cobertura temática y registra sus páginas. |
 | `generacion.py` | Generación con Gemini (salida JSON con esquema), niveles de complejidad, validación de preguntas y cita al documento (`fuente`). |
 | `calificacion.py` | Calificación de intentos en el servidor y ocultamiento de la clave para estudiantes. |
 | `exportar_valoraciones.py` | Exporta la calidad del generador de todos los docentes (resumen y CSV) para la tesis. |
+| `leer_hojas_estudio4.py` | Lee las fotos de las 60 hojas del estudio 4 de la tesis y anota lo leído sin corregir; no usa Gemini ni la base (`--help`). |
+| `archivos_csv.py` | Leer y escribir los CSV de los estudios de la tesis (lo usan los tres scripts). |
+| `generar_estudio1.py` | Hace las 36 generaciones del estudio 1 de la tesis y anota preguntas válidas y segundos; se puede continuar otro día (`--help`). |
+| `exportar_estudio2.py` | Exporta respuestas, seguridad, prácticas y reportes del estudio 2 de la tesis, con identificadores anónimos (`--help` explica la configuración). |
 | `prueba_rag.py`, `ver_modelos.py` | Scripts de prueba manual (no forman parte de la API). |
 
 ## Reglas principales

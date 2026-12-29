@@ -63,7 +63,18 @@ def fraccion_de_acierto(pregunta: dict, valor, corta: dict | None = None) -> flo
     return 1.0 if es_correcta(pregunta, valor) else 0.0
 
 
-def calificar(preguntas: list, respuestas: dict, cortas: dict | None = None, presentadas: set[int] | None = None) -> dict:
+def fraccion_ajustada(pregunta: dict, valor, corta: dict | None = None, ajuste: dict | None = None) -> float:
+    """6.8: si el docente aceptó una revisión de la pregunta, vale lo que él decidió."""
+    if ajuste and ajuste.get("puntaje") is not None:
+        try:
+            return min(1.0, max(0.0, float(ajuste["puntaje"])))
+        except (TypeError, ValueError):
+            pass
+    return fraccion_de_acierto(pregunta, valor, corta)
+
+
+def calificar(preguntas: list, respuestas: dict, cortas: dict | None = None, presentadas: set[int] | None = None,
+              ajustes: dict | None = None) -> dict:
     """
     Califica un intento.
     5.7: `presentadas` = índices de las preguntas que recibió el alumno (examen impreso con una selección);
@@ -71,8 +82,10 @@ def calificar(preguntas: list, respuestas: dict, cortas: dict | None = None, pre
     `respuestas` es { "<índice de pregunta>": "<id de la opción elegida>" (o el texto escrito, en las cortas) }.
     `cortas` es { "<índice>": {"puntaje": 0|0.5|1, ...} } con la calificación de las respuestas cortas.
     En preguntas antiguas sin ids se compara el texto (ver identificadores.es_correcta).
+    `ajustes` es { "<índice>": {"puntaje": 0..1} }: revisiones que aceptó el docente (6.8).
     """
     cortas = cortas or {}
+    ajustes = ajustes or {}
     obtenido = 0.0
     total = 0.0
     respuestas_correctas = []
@@ -86,7 +99,7 @@ def calificar(preguntas: list, respuestas: dict, cortas: dict | None = None, pre
             continue
         puntos = puntos_de_pregunta(pregunta)
         total += puntos
-        obtenido += puntos * fraccion_de_acierto(pregunta, respuestas.get(str(indice)), cortas.get(str(indice)))
+        obtenido += puntos * fraccion_ajustada(pregunta, respuestas.get(str(indice)), cortas.get(str(indice)), ajustes.get(str(indice)))
 
     obtenido = round(obtenido, 2)
     calificacion = round(obtenido / total * 10, 2) if total > 0 else 0.0

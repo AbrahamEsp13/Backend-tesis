@@ -1,6 +1,6 @@
 import os
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, inspect, text, Column, Integer, String, JSON, DateTime, Boolean, Date, Float, UniqueConstraint
+from sqlalchemy import create_engine, inspect, text, Column, Integer, String, JSON, DateTime, Boolean, Date, Float, Text, UniqueConstraint, Index, LargeBinary
 from sqlalchemy.orm import declarative_base, sessionmaker
 import datetime
 
@@ -66,6 +66,7 @@ class Cuestionario(Base):
     clonado_de = Column(Integer, nullable=True)           # en una copia: id del examen original
     # 6.3 Guía de estudio (guia.py): si los estudiantes la ven y la guía generada (con la firma de sus fragmentos)
     guia_estudio = Column(Boolean, nullable=True)
+    posicion_grupo = Column(Boolean, nullable=True)       # 6.13: el estudiante ve su posición anónima en el grupo
     guia_json = Column(JSON, nullable=True)
 
 class Usuario(Base):
@@ -110,6 +111,7 @@ class Intento(Base):
     en_papel = Column(Boolean, nullable=True)             # hoja de respuestas impresa, calificada con foto (4.10)
     orden = Column(JSON, nullable=True)                   # orden en que vio preguntas y opciones (2.6, versiones.py)
     respuestas_cortas = Column(JSON, nullable=True)       # 4.2: calificación de las respuestas cortas (respuestas_cortas.py)
+    ajustes = Column(JSON, nullable=True)                 # 6.8: { "<índice>": {puntaje, pregunta_id, solicitud_id} } que aceptó el docente
 
 class InicioIntento(Base):
     """
@@ -128,6 +130,7 @@ class InicioIntento(Base):
     borrador_seguridad = Column(JSON, nullable=True)
     fecha_borrador = Column(DateTime, nullable=True)
     orden = Column(JSON, nullable=True)                   # orden de este intento (2.6); None = el original
+    tiempo_extra = Column(Integer, nullable=True)         # 6.10: % extra sobre el tiempo límite (ajuste del alumno)
 
 class Reporte(Base):
     """Un estudiante marca una pregunta como problemática (una vez por pregunta y examen)."""
@@ -200,6 +203,124 @@ class TarjetaRepaso(Base):
     fecha_repaso = Column(DateTime, nullable=True)     # último repaso
 
 
+class DocumentoAnalizado(Base):
+    """
+    Documentos largos, fase 3: un PDF ya leído (texto por fragmentos, páginas y capítulos), guardado unas
+    horas para generar varias veces sin volver a subirlo ni procesarlo. Ver documentos.py.
+    """
+    __tablename__ = "documentos_analizados"
+
+    id = Column(String, primary_key=True)                  # aleatorio: es lo que el frontend envía
+    usuario_id = Column(Integer, index=True, nullable=False)
+    hash_pdf = Column(String, index=True, nullable=False)  # sha256 del archivo: mismo PDF, mismo análisis
+    nombre_archivo = Column(String, nullable=False)
+    paginas_totales = Column(Integer, nullable=False)
+    paginas_sin_texto = Column(Integer, nullable=False, default=0)
+    capitulos = Column(JSON, nullable=False, default=list)  # [{titulo, nivel, pagina_inicio, pagina_fin}]
+    origen_capitulos = Column(String, nullable=False, default="ninguno")  # marcadores | ia | ninguno
+    fragmentos = Column(JSON, nullable=False, default=list)  # [{texto, pagina, pagina_fin, ruido?}] de todo el PDF
+    # Fragmentos elegidos por cobertura (generar sin tema): { huella de los elegibles: [índices] }. Ver documentos.py
+    selecciones = Column(JSON, nullable=True)
+    # 4.3: el análisis corre en segundo plano. procesando | listo | error (None = listo: filas anteriores)
+    estado = Column(String, nullable=True)
+    error = Column(String, nullable=True)                    # mensaje para el docente si estado = error
+    creado = Column(DateTime, nullable=False)
+    expira = Column(DateTime, index=True, nullable=False)
+
+
+class EmbeddingFragmento(Base):
+    """Embedding de Gemini (float32) de un fragmento de un documento analizado: se calcula una sola vez."""
+    __tablename__ = "embeddings_fragmentos"
+
+    documento_id = Column(String, primary_key=True)
+    indice = Column(Integer, primary_key=True)
+    vector = Column(LargeBinary, nullable=False)
+
+
+class EventoLimite(Base):
+    """Un intento que cuenta para un límite (p. ej. un inicio de sesión fallido). Ver limites.py."""
+    __tablename__ = "eventos_limite"
+    __table_args__ = (Index("ix_eventos_limite_busqueda", "accion", "clave", "fecha"),)
+
+    id = Column(Integer, primary_key=True)
+    accion = Column(String, nullable=False)
+    clave = Column(String, nullable=False)     # hash de la cuenta, el usuario o la IP (nunca en claro)
+    fecha = Column(DateTime, nullable=False, index=True)
+
+
+class DiaRepaso(Base):
+    """
+    6.12 Un día (local, ZONA_HORARIA) en que el estudiante repasó tarjetas. Las tarjetas solo guardan su
+    último repaso: sin esto, la racha perdería los días anteriores. Ver logros.py.
+    """
+    __tablename__ = "dias_repaso"
+    __table_args__ = (UniqueConstraint("estudiante_id", "dia"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    dia = Column(Date, nullable=False)
+
+
+class AjusteEstudiante(Base):
+    """
+    6.10 Ajustes que un docente asigna a un estudiante: tiempo extra sobre el tiempo límite, letra grande
+    y lectura en voz alta. Valen en todos los exámenes de ese docente. Ver ajustes.py.
+    """
+    __tablename__ = "ajustes_estudiantes"
+    __table_args__ = (UniqueConstraint("docente_id", "estudiante_id"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    docente_id = Column(Integer, index=True, nullable=False)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    tiempo_extra = Column(Integer, nullable=False, default=0)       # % (0, 25, 50 o 100)
+    letra_grande = Column(Boolean, nullable=False, default=False)
+    lectura_voz = Column(Boolean, nullable=False, default=False)
+    fecha_actualizada = Column(DateTime, default=ahora_utc)
+
+class NotaPregunta(Base):
+    """
+    6.7 Nota personal del estudiante sobre una pregunta de un examen, para estudiar después. Una por estudiante
+    y pregunta (la misma en todos sus intentos). Privada: el docente no la ve. Ver notas.py.
+    """
+    __tablename__ = "notas_preguntas"
+
+    id = Column(Integer, primary_key=True, index=True)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    pregunta_id = Column(String, nullable=False)       # id estable de la pregunta (4.6)
+    texto = Column(Text, nullable=False)
+    fecha = Column(DateTime, default=ahora_utc)
+    fecha_actualizada = Column(DateTime, default=ahora_utc)
+
+    __table_args__ = (UniqueConstraint("estudiante_id", "cuestionario_id", "pregunta_id"),)
+
+
+class SolicitudRevision(Base):
+    """
+    6.8 El estudiante pide al docente que revise la calificación de una pregunta de su intento y explica por
+    qué su respuesta es válida. Una por intento y pregunta. El docente la acepta (ajusta el puntaje) o la
+    rechaza. Ver revisiones.py.
+    """
+    __tablename__ = "solicitudes_revision"
+
+    id = Column(Integer, primary_key=True, index=True)
+    intento_id = Column(Integer, index=True, nullable=False)
+    cuestionario_id = Column(Integer, index=True, nullable=False)
+    estudiante_id = Column(Integer, index=True, nullable=False)
+    pregunta_id = Column(String, nullable=False)          # id estable de la pregunta (4.6)
+    argumento = Column(Text, nullable=False)
+    estado = Column(String, nullable=False, default="pendiente")  # 'pendiente' | 'aceptada' | 'rechazada'
+    puntaje_anterior = Column(Float, nullable=True)       # fracción de 0 a 1 al pedirla
+    puntaje_nuevo = Column(Float, nullable=True)          # la que dio el docente al aceptarla
+    calificacion_anterior = Column(Float, nullable=True)  # del intento, antes y después de aceptarla
+    calificacion_nueva = Column(Float, nullable=True)
+    respuesta_docente = Column(Text, nullable=True)
+    fecha = Column(DateTime, default=ahora_utc, nullable=False)
+    fecha_resuelta = Column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("intento_id", "pregunta_id"),)
+
+
 class FormatoImpresion(Base):
     """Encabezado de hoja que el docente diseña para imprimir sus exámenes (4.5). Ver formatos.py."""
     __tablename__ = "formatos_impresion"
@@ -249,6 +370,19 @@ class Notificacion(Base):
     leida = Column(Boolean, default=False, nullable=False)
     fecha = Column(DateTime, default=ahora_utc, nullable=False)    # la última vez que cambió
     correo_enviado = Column(DateTime, nullable=True)               # cuándo se mandó por correo (avisos_correo.py)
+    referencia_id = Column(Integer, nullable=True)                 # 6.8: la solicitud de revisión del aviso
+    push_enviado = Column(DateTime, nullable=True)                 # 6.11: cuándo se mandó al celular (push.py)
+
+class SuscripcionPush(Base):
+    """6.11 Un navegador o celular que aceptó recibir avisos aunque QuizAI no esté abierto. Ver push.py."""
+    __tablename__ = "suscripciones_push"
+
+    id = Column(Integer, primary_key=True, index=True)
+    usuario_id = Column(Integer, index=True, nullable=False)
+    endpoint = Column(String, unique=True, nullable=False)        # dirección del servicio de avisos del navegador
+    p256dh = Column(String, nullable=False)                        # claves para cifrar el aviso
+    auth = Column(String, nullable=False)
+    fecha = Column(DateTime, default=ahora_utc)
 
 class Clase(Base):
     """Grupo de un docente. Los estudiantes se unen con el código de acceso."""
@@ -306,14 +440,16 @@ COLUMNAS_NUEVAS = {
         "veces_clonado": "INTEGER",
         "clonado_de": "INTEGER",
         "guia_estudio": "BOOLEAN",
+        "posicion_grupo": "BOOLEAN",
         "guia_json": "JSON",
     },
     Reporte.__tablename__: {"pregunta_id": "VARCHAR"},
     ClaseEstudiante.__tablename__: {"numero_lista": "INTEGER"},
-    Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP"},
+    Notificacion.__tablename__: {"correo_enviado": "TIMESTAMP", "referencia_id": "INTEGER", "push_enviado": "TIMESTAMP"},
     Practica.__tablename__: {"respuestas_cortas": "JSON"},
-    Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON"},
-    InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON"},
+    Intento.__tablename__: {"seguridad": "JSON", "inicio_id": "INTEGER", "fuera_de_tiempo": "BOOLEAN", "entrega_automatica": "BOOLEAN", "en_papel": "BOOLEAN", "orden": "JSON", "respuestas_cortas": "JSON", "ajustes": "JSON"},
+    DocumentoAnalizado.__tablename__: {"estado": "VARCHAR", "error": "VARCHAR", "selecciones": "JSON"},
+    InicioIntento.__tablename__: {"borrador_respuestas": "JSON", "borrador_seguridad": "JSON", "fecha_borrador": "TIMESTAMP", "orden": "JSON", "tiempo_extra": "INTEGER"},
 }
 
 def agregar_columnas_faltantes(motor=engine):

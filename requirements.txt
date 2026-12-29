@@ -12,3 +12,4 @@ chromadb
 google-genai
 PyJWT>=2.8,<3
 opencv-python-headless>=4.9,<5
+pywebpush>=2.0,<3

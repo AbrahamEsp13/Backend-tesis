@@ -13,7 +13,7 @@ def test_docente_sin_nada(cliente, registrar):
     docente, _ = registrar("docente", "docente")
     datos = resumen(cliente, docente).json()
     assert datos == {"entregas_recientes": [], "borradores": [], "publicados_sin_clase": [],
-                     "clases": [], "reportes": [], "total_examenes": 0,
+                     "clases": [], "reportes": [], "revisiones": [], "total_examenes": 0,
                      "examenes": [], "en_riesgo": [], "total_en_riesgo": 0, "proximos_vencimientos": []}
 
 
