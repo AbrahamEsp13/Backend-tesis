@@ -15,8 +15,8 @@ Se guarda al terminar cada generación. Si se acaban los créditos o la cuota de
 comando otro día: sigue con las filas vacías. El orden es al azar (siempre el mismo) para que ningún nivel quede
 todo en el mismo día. Para repetir una generación, vacíe generacion_id en su fila.
 
-- segundos: lo que espera el docente después de pulsar "Generar" (sin subir ni leer el PDF). Depende también del
-  equipo donde se ejecuta: haga todas las generaciones en el mismo.
+- segundos: lo que espera el docente después de pulsar "Generar" (sin subir ni leer el PDF, ni elegir los
+  fragmentos la primera vez). Depende también del equipo donde se ejecuta: haga todas las generaciones en el mismo.
 - s1_registro.csv guarda todos los intentos, también los que fallaron, con el modelo y la huella del PDF.
 """
 import argparse
@@ -35,7 +35,6 @@ from pypdf import PdfReader
 import documentos
 import generacion
 import main as app
-import rag
 from database import Cuestionario, SessionLocal, Usuario
 from exportar_estudio2 import ErrorExportacion, escribir_csvs, leer_csv
 
@@ -163,14 +162,10 @@ def analizar(db, usuario: Usuario, nombre: str, contenido: bytes) -> str:
     if datos["estado"] == documentos.PROCESANDO:
         documentos.procesar_documento(datos["documento_id"], contenido)  # aquí, y no en segundo plano
         db.expire_all()
-    return documentos.documento_de(db, datos["documento_id"], usuario, listo=True).id
-
-
-def cargar_modelo_local():
-    """La primera selección de fragmentos carga el modelo de embeddings: que no cuente en el tiempo de una generación."""
-    parrafos = [f"Texto de prueba número {n}." for n in range(rag.MAX_FRAGMENTOS + 1)]
-    rag.seleccionar_contexto([{"texto": t.ljust(rag.MAX_CARACTERES_CONTEXTO_AMPLIO // rag.MAX_FRAGMENTOS, "."), "pagina": 1, "pagina_fin": 1}
-                              for t in parrafos])
+    documento = documentos.documento_de(db, datos["documento_id"], usuario, listo=True)
+    # Elegir los fragmentos tarda solo la primera vez (se guardan): así no cuenta en una generación y en otras no
+    documentos.contexto_de_documento(db, documento, None, None)
+    return documento.id
 
 
 def generar(usuario_id: int, nombre_pdf: str, contenido: bytes, fila: dict, nombre_examen: str, materia: str) -> tuple[int, int, float]:
@@ -224,7 +219,6 @@ def ejecutar(carpeta: Path, filas: list[dict], registro: list[dict], pdfs: dict[
     cola = [n for n in orden if n in pendientes][:maximo]
     archivos = {carpeta / GENERACIONES: (list(filas[0]), filas), carpeta / REGISTRO: (COLUMNAS_REGISTRO, registro)}
     escribir_csvs(archivos)  # si no se puede escribir, mejor saberlo antes de gastar un crédito
-    cargar_modelo_local()
     con_creditos = list(docentes)
     hechas, fallos = 0, 0
     while cola:

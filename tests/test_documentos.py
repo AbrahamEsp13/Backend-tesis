@@ -236,6 +236,45 @@ def test_la_cuota_se_acaba_y_el_siguiente_intento_sigue_desde_ahi(cliente, regis
     assert db.query(EmbeddingFragmento).count() == total
 
 
+@pytest.fixture
+def cobertura(monkeypatch):
+    """Cobertura simulada en un documento que no cabe completo: cuenta cuántas veces se calcula."""
+    calculos = []
+
+    def elegir(textos):
+        calculos.append(len(textos))
+        return [0, len(textos) - 1]
+    monkeypatch.setattr(documentos.rag, "MAX_CARACTERES_CONTEXTO_AMPLIO", 100)
+    monkeypatch.setattr(documentos.rag, "_indices_por_cobertura", elegir)
+    return calculos
+
+
+def test_la_seleccion_por_cobertura_se_guarda(cliente, registrar, ia, cobertura):
+    docente, _ = registrar("docente", "docente")
+    documento_id = analizar(cliente, docente).json()["documento_id"]
+    for datos in ({}, {}, {"capitulos": "1"}, {"capitulos": "1"}, {}):  # cada selección de capítulos tiene la suya
+        assert generar(cliente, docente, documento_id=documento_id, **datos).status_code == 200
+    completo, _, capitulo, _, otra_vez = ia["contextos"]
+    assert len(cobertura) == 2 and cobertura[1] < cobertura[0]
+    assert ia["contextos"][1] == completo == otra_vez and ia["contextos"][3] == capitulo != completo
+    assert "[Fragmento 2]" in completo and "[Fragmento 3]" not in completo
+
+
+def test_la_seleccion_no_se_comparte_entre_documentos(cliente, registrar, ia, cobertura):
+    for nombre in ("uno", "dos"):
+        docente, _ = registrar(nombre, "docente")
+        assert generar(cliente, docente, documento_id=analizar(cliente, docente).json()["documento_id"]).status_code == 200
+    assert len(cobertura) == 2
+
+
+def test_si_no_se_puede_guardar_la_seleccion_se_genera_igual(registrar, cliente, ia, cobertura, db, monkeypatch, capsys):
+    docente, _ = registrar("docente", "docente")
+    documento = db.get(DocumentoAnalizado, analizar(cliente, docente).json()["documento_id"])
+    monkeypatch.setattr(db, "commit", lambda: (_ for _ in ()).throw(RuntimeError("sin conexión")))
+    assert documentos.contexto_de_documento(db, documento, None, None)["fragmentos_usados"] == 2
+    assert "no se guardó" in capsys.readouterr().out
+
+
 def test_tema_dentro_de_capitulo_que_no_lo_tiene(cliente, registrar, ia):
     docente, _ = registrar("docente", "docente")
     documento_id = analizar(cliente, docente).json()["documento_id"]

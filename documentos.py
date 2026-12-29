@@ -8,6 +8,8 @@
   (mismo sha256) se reutiliza. Nunca se comparte entre docentes. Se guarda el texto, no el archivo.
 - generar-cuestionario acepta documento_id con capítulos, páginas y/o tema (ver contexto_de_documento).
   Los embeddings de Gemini de cada fragmento se calculan una vez y se guardan (embeddings_fragmentos).
+  Sin tema, los fragmentos elegidos por cobertura también se guardan (`selecciones`): calcularlos tarda varios
+  segundos y el resultado siempre es el mismo.
 - 4.3: la petición solo valida el PDF y cuenta sus páginas; la lectura del texto y la detección de capítulos
   corren en segundo plano (BackgroundTasks). El frontend consulta GET /api/documentos/{id} hasta que el
   estado pase de "procesando" a "listo" o "error".
@@ -262,22 +264,45 @@ def _embeddings_con_cache(db: Session, documento: DocumentoAnalizado, indices: l
     return [guardados[i] for i in itertools.takewhile(guardados.__contains__, indices)]
 
 
+def _cobertura_con_cache(db: Session, documento_id: str, textos: list[str]) -> list[int]:
+    """
+    rag._indices_por_cobertura, guardado por documento y por los textos entre los que se eligió (cada combinación
+    de capítulos o páginas tiene la suya). Si no se puede guardar, se usa igual y se calculará la próxima vez.
+    """
+    clave = hashlib.sha256("\x00".join(textos).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    guardadas = db.query(DocumentoAnalizado.selecciones).filter(DocumentoAnalizado.id == documento_id).scalar() or {}
+    if clave in guardadas:
+        return guardadas[clave]
+    indices = rag._indices_por_cobertura(textos)
+    try:
+        # Se vuelve a leer: el cálculo tarda y otra generación pudo guardar la suya mientras tanto
+        guardadas = db.query(DocumentoAnalizado.selecciones).filter(DocumentoAnalizado.id == documento_id).scalar() or {}
+        db.query(DocumentoAnalizado).filter(DocumentoAnalizado.id == documento_id).update(
+            {"selecciones": {**guardadas, clave: indices}}, synchronize_session=False)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        print(f"AVISO documentos: no se guardó la selección de fragmentos ({e})")
+    return indices
+
+
 def contexto_de_documento(db: Session, documento: DocumentoAnalizado, paginas: set[int] | None, tema: str | None) -> dict:
     """
     Como rag.construir_contexto, pero desde un documento analizado: solo los fragmentos que empiezan en
     `paginas` (None = todos), con los embeddings guardados. Lanza DocumentoSinTexto o TemaNoEncontrado.
     """
-    todos = documento.fragmentos or []
+    todos, documento_id, paginas_totales = documento.fragmentos or [], documento.id, documento.paginas_totales
     elegibles = [i for i, f in enumerate(todos) if paginas is None or f["pagina"] in paginas]
     fragmentos = [todos[i] for i in elegibles]
     if len("".join(f["texto"] for f in fragmentos).strip()) < 50:
         raise rag.DocumentoSinTexto("Las páginas elegidas no contienen texto que se pueda leer (¿son imágenes o un escaneo?).")
     resultado = rag.seleccionar_contexto(
-        fragmentos, tema, embeber_pool=lambda pool: _embeddings_con_cache(db, documento, [elegibles[i] for i in pool]))
+        fragmentos, tema, embeber_pool=lambda pool: _embeddings_con_cache(db, documento, [elegibles[i] for i in pool]),
+        cobertura=lambda textos: _cobertura_con_cache(db, documento_id, textos))
     resultado.update(
         pagina_inicio=min(paginas) if paginas else 1,
-        pagina_fin=max(paginas) if paginas else documento.paginas_totales,
-        paginas_totales=documento.paginas_totales,
+        pagina_fin=max(paginas) if paginas else paginas_totales,
+        paginas_totales=paginas_totales,
     )
     return resultado
 

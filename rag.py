@@ -481,13 +481,14 @@ def indices_utiles(fragmentos: list[dict]) -> list[int]:
     return utiles or list(range(len(fragmentos)))
 
 
-def seleccionar_contexto(fragmentos: list[dict], tema: str | None = None, embeber_pool=None) -> dict:
+def seleccionar_contexto(fragmentos: list[dict], tema: str | None = None, embeber_pool=None, cobertura=None) -> dict:
     """
     Elige los fragmentos para el prompt (por tema si hay, si no por cobertura) y arma el contexto:
       - "contexto": los fragmentos elegidos, numerados como [Fragmento N];
       - "fragmentos": [{"numero", "texto", "pagina", "pagina_fin"}] de esos mismos fragmentos;
       - "fragmentos_totales", "fragmentos_usados" y "tema" (el usado, o None).
     `embeber_pool(indices)`: embeddings de esos fragmentos (ver indices_por_tema).
+    `cobertura(textos)`: reemplaza a _indices_por_cobertura (documentos.py guarda su resultado).
     Los fragmentos de ruido (4.5) no se eligen. Sin tema, si los demás caben en MAX_CARACTERES_CONTEXTO_AMPLIO
     van todos (4.2); "seleccion" dice cómo se eligieron: "tema", "completo" o "cobertura".
     """
@@ -503,7 +504,7 @@ def seleccionar_contexto(fragmentos: list[dict], tema: str | None = None, embebe
     elif sum(len(t) for t in textos) <= MAX_CARACTERES_CONTEXTO_AMPLIO:
         indices, seleccion = list(range(len(textos))), "completo"
     else:
-        indices, seleccion = _indices_por_cobertura(textos), "cobertura"
+        indices, seleccion = (cobertura or _indices_por_cobertura)(textos), "cobertura"
     elegidos = [{"numero": n, "texto": fragmentos[utiles[i]]["texto"], "pagina": fragmentos[utiles[i]]["pagina"],
                  "pagina_fin": fragmentos[utiles[i]]["pagina_fin"]} for n, i in enumerate(indices, 1)]
     return {
