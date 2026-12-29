@@ -35,8 +35,8 @@ from pypdf import PdfReader
 import documentos
 import generacion
 import main as app
+from archivos_csv import ErrorExportacion, escribir_csvs, leer_csv
 from database import Cuestionario, SessionLocal, Usuario
-from exportar_estudio2 import ErrorExportacion, escribir_csvs, leer_csv
 
 GENERACIONES, REGISTRO = "s1_generaciones.csv", "s1_registro.csv"
 COLUMNAS = ["generacion_id", "documento", "complejidad", "repeticion", "solicitadas", "validas", "segundos"]

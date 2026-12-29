@@ -88,6 +88,8 @@ El archivo `.env` está en `.gitignore`: no se sube al repositorio.
 | `generacion.py` | Generación con Gemini (salida JSON con esquema), niveles de complejidad, validación de preguntas y cita al documento (`fuente`). |
 | `calificacion.py` | Calificación de intentos en el servidor y ocultamiento de la clave para estudiantes. |
 | `exportar_valoraciones.py` | Exporta la calidad del generador de todos los docentes (resumen y CSV) para la tesis. |
+| `leer_hojas_estudio4.py` | Lee las fotos de las 60 hojas del estudio 4 de la tesis y anota lo leído sin corregir; no usa Gemini ni la base (`--help`). |
+| `archivos_csv.py` | Leer y escribir los CSV de los estudios de la tesis (lo usan los tres scripts). |
 | `generar_estudio1.py` | Hace las 36 generaciones del estudio 1 de la tesis y anota preguntas válidas y segundos; se puede continuar otro día (`--help`). |
 | `exportar_estudio2.py` | Exporta respuestas, seguridad, prácticas y reportes del estudio 2 de la tesis, con identificadores anónimos (`--help` explica la configuración). |
 | `prueba_rag.py`, `ver_modelos.py` | Scripts de prueba manual (no forman parte de la API). |
