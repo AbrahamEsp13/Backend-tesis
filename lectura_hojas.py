@@ -68,6 +68,14 @@ ESCALA = 6.0            # px por mm de la imagen enderezada
 UMBRAL_MARCADA = 0.45   # fracción oscura del interior del círculo
 UMBRAL_DUDOSA = 0.22
 
+# ---------- Marcas de las esquinas ----------
+# Un círculo rellenado con lápiz puede parecer un cuadrado: sin estas comprobaciones, cuatro candidatos equivocados
+# con las proporciones correctas enderezaban mal la hoja y se leían respuestas falsas.
+MIN_AREA_PEQUENA = 0.33  # área de una marca pequeña entre la de la grande (0.6 de frente; un círculo, 0.24)
+MAX_DIFERENCIA_PEQUENAS = 1.7  # entre las áreas de las tres pequeñas, por la perspectiva
+LADO_RELATIVO = MARCA_GRANDE / (ANCHO - (MARCA_GRANDE + MARCA) / 2)  # lado de la grande entre el ancho del recuadro
+TOLERANCIA_LADO = 1.45   # margen por la perspectiva
+
 
 class HojaIlegible(ValueError):
     """No se pudo leer la hoja (mensaje para el docente)."""
@@ -173,12 +181,19 @@ def buscar_marcas(binaria: np.ndarray, proporcion: float) -> np.ndarray:
         areas = sorted(e["area"] for e in esquinas)
         if areas[-1] < 1.2 * areas[-2]:
             continue  # ninguna marca es claramente la grande
-        if max(areas[:3]) > 2.0 * min(areas[:3]):
+        if areas[2] > MAX_DIFERENCIA_PEQUENAS * areas[0]:
             continue  # las tres pequeñas deben parecerse
+        if areas[0] < MIN_AREA_PEQUENA * areas[-1]:
+            continue  # demasiado pequeñas junto a la grande: son círculos rellenos, no marcas
+        if not cv2.isContourConvex(np.float32([e["centro"] for e in esquinas])):
+            continue
         arriba, derecha = _distancia(esquinas[0], esquinas[1]), _distancia(esquinas[1], esquinas[2])
         abajo, izquierda = _distancia(esquinas[3], esquinas[2]), _distancia(esquinas[0], esquinas[3])
         if min(arriba, derecha, abajo, izquierda) < 50:
             continue
+        lado_relativo = math.sqrt(esquinas[0]["area"]) / ((arriba + abajo) / 2)
+        if not 1 / TOLERANCIA_LADO < lado_relativo / LADO_RELATIVO < TOLERANCIA_LADO:
+            continue  # la marca grande no mide lo que debe para un recuadro de ese ancho
         error = abs(math.log(((arriba + abajo) / (derecha + izquierda)) / proporcion))
         error += abs(math.log(arriba / abajo)) + abs(math.log(izquierda / derecha))  # paralelismo aproximado
         if mejor_error is None or error < mejor_error:
